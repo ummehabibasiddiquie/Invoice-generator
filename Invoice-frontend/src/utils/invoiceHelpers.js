@@ -43,23 +43,29 @@ export const PROJECTS = {
   tjx: { id: "tjx", label: "Invoice - TJX" },
 };
 
+function normalizeProject(value) {
+  return value === "tjx" ? "tjx" : "corrigo";
+}
+
 function readInitialProject() {
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem("invoice-project", "corrigo");
-  }
-  return "corrigo";
+  if (typeof window === "undefined") return "corrigo";
+  const fromUrl = new URLSearchParams(window.location.search).get("project");
+  const stored = window.localStorage.getItem("invoice-project");
+  const project = normalizeProject(fromUrl || stored || "corrigo");
+  window.localStorage.setItem("invoice-project", project);
+  return project;
 }
 
 let activeProject = readInitialProject();
 
 export function getActiveProject() {
-  return "corrigo";
+  return activeProject;
 }
 
-export function setActiveProject() {
-  activeProject = "corrigo";
+export function setActiveProject(value) {
+  activeProject = normalizeProject(value);
   if (typeof window !== "undefined") {
-    window.localStorage.setItem("invoice-project", "corrigo");
+    window.localStorage.setItem("invoice-project", activeProject);
   }
   return activeProject;
 }

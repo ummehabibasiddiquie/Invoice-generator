@@ -8,7 +8,7 @@ import TjxInvoiceModal from "./components/TjxInvoiceModal";
 import ExcelTrackerTab from "./components/ExcelTrackerTab";
 import AdminPage from "./components/AdminPage";
 import CategoryLibraryTab from "./components/CategoryLibraryTab";
-import { fetchJson, getActiveProject, PROJECTS, withProject } from "./utils/invoiceHelpers";
+import { fetchJson, getActiveProject, PROJECTS, setActiveProject, withProject } from "./utils/invoiceHelpers";
 
 const DEFAULT_CORRIGO_CTX = {
   action: "Create",
@@ -64,7 +64,7 @@ function uploadStatusNotice(savedCount, alreadyCount) {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(window.location.pathname === "/admin" ? "admin" : "workspace");
-  const project = getActiveProject();
+  const [project, setProject] = useState(getActiveProject());
   const agentName = "Universal Agent";
   const [saveState, setSaveState] = useState("Saved to database");
   const [poSearch, setPoSearch] = useState("");
@@ -323,6 +323,22 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         invoiceCount={quickRecords.length}
+        project={project}
+        onSwitchProject={(nextProject) => {
+          const selected = setActiveProject(nextProject);
+          setProject(selected);
+          setActiveTab("workspace");
+          setExtracted(null);
+          setExcelRecord(null);
+          setLookupWarnings([]);
+          setUploadNotices([]);
+          setPoSearch("");
+          window.scrollTo(0, 0);
+          const target = `/?project=${selected}`;
+          if (`${window.location.pathname}${window.location.search}` !== target) {
+            window.history.pushState({}, "", target);
+          }
+        }}
         onSwitchTab={(tab) => {
           setActiveTab(tab);
           window.scrollTo(0, 0);
@@ -335,7 +351,13 @@ export default function App() {
       />
       <div className="app-main">
 
-      {activeTab === "admin" ? (
+      {project === "tjx" ? (
+        <main className="upload-view">
+          <p className="page-kicker">{PROJECTS.tjx.label}</p>
+          <h2 className="page-title">Invoice - TJX</h2>
+          <p className="page-lead">TJX does not have a menu yet.</p>
+        </main>
+      ) : activeTab === "admin" ? (
         <AdminPage key={project} onDeleted={loadExcelRecords} project={project} />
       ) : activeTab === "library" ? (
         <CategoryLibraryTab key={project} project={project} />

@@ -448,7 +448,14 @@ body {
 }
 .app-side-kicker { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #5f6858; }
 .app-side-title { margin: 10px 0 0; font-family: Georgia, "Times New Roman", serif; font-size: 28px; font-weight: 500; color: #1c2418; }
-.app-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 32px; }
+.project-switch { display: flex; flex-direction: column; gap: 6px; margin-top: 22px; }
+.project-switch button {
+  text-align: left; border: 1px solid #d4c8b4; background: #fffdf8; color: #26301f;
+  border-radius: 6px; padding: 8px 12px; font: inherit; font-size: 13px; cursor: pointer;
+}
+.project-switch button:hover { background: #e8dfcf; }
+.project-switch button.active { background: #efe9dc; color: #8d351c; font-weight: 650; border-color: #c9b79a; }
+.app-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 22px; }
 .app-nav button {
   text-align: left; border: 0; background: transparent; color: #26301f;
   border-radius: 6px; padding: 8px 12px; font: inherit; font-size: 14px; cursor: pointer;
