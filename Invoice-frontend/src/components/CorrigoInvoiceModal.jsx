@@ -113,9 +113,6 @@ export default function CorrigoInvoiceModal({
             Invoice for <span className="wo-accent">WO# {woNum}</span>
           </h2>
           <span className={`status-pill ${statusClass(validation ? sopStatus : "")}`}>{sopStatus}</span>
-          <span className={`status-pill ${excelRecord ? "success" : "warning"}`}>
-            {excelRecord ? `Excel Row #${excelRecord.row_index}` : "Excel: No Match"}
-          </span>
         </div>
       </div>
 
@@ -130,15 +127,15 @@ export default function CorrigoInvoiceModal({
           <strong>{excelRecord?.work_order_number || "—"}</strong>
         </div>
         <div>
-          <span>Excel Invoice #</span>
+          <span>Invoice #</span>
           <strong>{excelRecord?.invoice_number || "—"}</strong>
         </div>
         <div>
-          <span>Excel Amount</span>
+          <span>Amount</span>
           <strong>{money(excelRecord?.invoice_amount)}</strong>
         </div>
         <div>
-          <span>Excel PDF File</span>
+          <span>PDF File</span>
           <strong>{excelRecord?.pdf_filename || "—"}</strong>
         </div>
       </div>

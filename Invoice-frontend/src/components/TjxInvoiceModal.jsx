@@ -57,9 +57,6 @@ export default function TjxInvoiceModal({ extracted, excelRecord, poSearch }) {
           <p className="page-kicker">ServiceChannel</p>
           <h2>Invoice entry</h2>
         </div>
-        <span className={`status-pill ${excelRecord ? "success" : "warning"}`}>
-          {excelRecord ? `Excel Row #${excelRecord.row_index}` : "Excel: No Match"}
-        </span>
       </div>
 
       <div className="excel-strip tjx-excel-strip">

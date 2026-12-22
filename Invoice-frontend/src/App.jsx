@@ -71,6 +71,8 @@ export default function App() {
   const [quickRecords, setQuickRecords] = useState([]);
   const [lookupWarnings, setLookupWarnings] = useState([]);
   const [uploadNotices, setUploadNotices] = useState([]);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
   const [extracted, setExtracted] = useState(null);
   const [excelRecord, setExcelRecord] = useState(null);
   const [validation, setValidation] = useState(null);
@@ -170,11 +172,15 @@ export default function App() {
     const cleaned = (po || "").trim();
     if (!cleaned) return;
     setUploadNotices([]);
+    setLookupLoading(true);
+    setLookupWarnings([]);
     try {
       const data = await fetchJson(`/api/lookup-invoice?invoice_number=${encodeURIComponent(cleaned)}`);
       applyLookupResponse(data);
     } catch (err) {
       setLookupWarnings([err.message]);
+    } finally {
+      setLookupLoading(false);
     }
   }, []);
 
@@ -188,60 +194,74 @@ export default function App() {
     const handleUploadPdf = async (files) => {
     const selectedFiles = Array.from(files || []);
     if (!selectedFiles.length) return { loadedCount: 0 };
-    setUploadNotices([{
-      tone: "info",
-      title: "Uploading invoices",
-      message: `Saving ${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"}...`,
-    }]);
+    setUploadNotices([]);
+    setUploadProgress({
+      phase: "pdfs",
+      current: 0,
+      total: selectedFiles.length,
+      filename: selectedFiles[0]?.name || "",
+    });
     const warnings = [];
     const uploaded = [];
     const alreadySaved = [];
     let replacePreviousUploads = true;
-    for (const file of selectedFiles) {
-      try {
-        const data = await fetchJson("/api/upload-pdf", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            filename: file.name,
-            content_base64: await fileAsDataUrl(file),
-            po_number: null,
-            replace_previous_uploads: replacePreviousUploads,
-          }),
+    try {
+      for (const [index, file] of selectedFiles.entries()) {
+        setUploadProgress({
+          phase: "pdfs",
+          current: index,
+          total: selectedFiles.length,
+          filename: file.name,
         });
-        if (data.extracted && data.already_saved) {
-          alreadySaved.push(data.extracted);
-        } else if (data.extracted) {
-          uploaded.push(data.extracted);
-        } else if (data.lookup_warnings?.length) {
-          warnings.push(...data.lookup_warnings);
+        try {
+          const data = await fetchJson("/api/upload-pdf", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              filename: file.name,
+              content_base64: await fileAsDataUrl(file),
+              po_number: null,
+              replace_previous_uploads: replacePreviousUploads,
+            }),
+          });
+          if (data.extracted && data.already_saved) {
+            alreadySaved.push(data.extracted);
+          } else if (data.extracted) {
+            uploaded.push(data.extracted);
+          } else if (data.lookup_warnings?.length) {
+            warnings.push(...data.lookup_warnings);
+          }
+          replacePreviousUploads = false;
+        } catch (err) {
+          warnings.push(`${file.name}: ${err.message}`);
         }
-        replacePreviousUploads = false;
-      } catch (err) {
-        warnings.push(`${file.name}: ${err.message}`);
+        setUploadProgress({
+          phase: "pdfs",
+          current: index + 1,
+          total: selectedFiles.length,
+          filename: file.name,
+        });
       }
+      const otherWarnings = warnings.filter((message) => !message.toLowerCase().includes("work order sheet"));
+      setUploadNotices([
+        uploadStatusNotice(uploaded.length, alreadySaved.length),
+        ...otherWarnings.map((message) => ({ tone: "warn", title: "Upload warning", message })),
+      ]);
+      await loadExcelRecords();
+      return { loadedCount: uploaded.length + alreadySaved.length };
+    } finally {
+      setUploadProgress((current) => (current?.phase === "excel" ? current : null));
     }
-    const skipped = warnings.filter((message) => message.toLowerCase().includes("work order sheet"));
-    const otherWarnings = warnings.filter((message) => !message.toLowerCase().includes("work order sheet"));
-    setUploadNotices([
-      uploadStatusNotice(uploaded.length, alreadySaved.length),
-      ...(skipped.length
-        ? [{
-            tone: "warn",
-            title: skipped.length === 1 ? "Work order sheet skipped" : "Work order sheets skipped",
-            message: skipped.length === 1
-              ? "1 work order sheet was skipped. Only vendor invoices are saved."
-              : `${skipped.length} work order sheets were skipped. Only vendor invoices are saved.`,
-          }]
-        : []),
-      ...otherWarnings.map((message) => ({ tone: "warn", title: "Upload warning", message })),
-    ]);
-    await loadExcelRecords();
-    return { loadedCount: uploaded.length + alreadySaved.length };
   };
 
   const handleUploadExcel = async (file) => {
     if (!file) return false;
+    setUploadProgress({
+      phase: "excel",
+      current: 0,
+      total: 1,
+      filename: file.name,
+    });
     try {
       await fetchJson("/api/upload-excel", {
         method: "POST",
@@ -250,11 +270,7 @@ export default function App() {
       });
       await loadExcelRecords();
       return true;
-    } catch (err) {
-      setUploadNotices((prev) => [
-        ...prev,
-        { tone: "warn", title: "Repair category not loaded", message: err.message },
-      ]);
+    } catch (_err) {
       return false;
     }
   };
@@ -373,8 +389,9 @@ export default function App() {
             onUploadPdf={handleUploadPdf}
             onUploadExcel={handleUploadExcel}
             onBeginUpload={() => setUploadNotices([])}
+            onUploadFinished={() => setUploadProgress(null)}
             uploadNotices={uploadNotices}
-            invoiceCount={quickRecords.length}
+            uploadProgress={uploadProgress}
           />
         </main>
       ) : activeTab === "workspace" ? (
@@ -394,6 +411,7 @@ export default function App() {
             showPdf={showPdf}
             onTogglePdf={() => setShowPdf((v) => !v)}
             lookupWarnings={lookupWarnings}
+            lookupLoading={lookupLoading}
             project={project}
           />
 

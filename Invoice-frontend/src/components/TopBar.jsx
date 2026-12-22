@@ -1,5 +1,5 @@
 import React from "react";
-import { PROJECTS, withProject } from "../utils/invoiceHelpers";
+import { PROJECTS } from "../utils/invoiceHelpers";
 
 const NAV = [
   { id: "workspace", label: "Open an invoice" },
@@ -32,7 +32,7 @@ export default function TopBar({
             className={project === item.id ? "active" : ""}
             onClick={() => onSwitchProject(item.id)}
           >
-            {item.label}
+            {item.id === "corrigo" ? "Corrigo" : "TJX"}
           </button>
         ))}
       </div>
@@ -49,11 +49,6 @@ export default function TopBar({
             </button>
           ))}
         </nav>
-      )}
-      {showMenu && (
-        <div className="app-side-foot">
-          <a href={withProject("/api/excel/download")} download>Download spreadsheet</a>
-        </div>
       )}
     </aside>
   );

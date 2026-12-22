@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .corrigo_service import execute_corrigo_transfer, upload_pdf_with_retry
 from . import database
 from .excel_service import (
+    clear_excel_tracker,
     delete_excel_rows,
     find_excel_record_by_invoice_number,
     find_excel_record_by_po,
@@ -265,6 +266,39 @@ def _saved_pdf_for_invoice_number(invoice_number: str, exclude_name: str = "") -
     return None
 
 
+def _invoice_is_saved(extracted: ExtractedInvoiceData) -> bool:
+    if database.get_invoice(extracted.pdf_id):
+        return True
+    invoice_number = str(extracted.invoice_number.value or "").strip()
+    return bool(invoice_number and database.find_invoices_by_invoice_number(invoice_number))
+
+
+def _clear_uploaded_excel_files() -> None:
+    excel_dir = uploaded_excel_dir()
+    if not excel_dir.exists():
+        return
+    for excel_file in excel_dir.glob("*"):
+        if excel_file.is_file():
+            try:
+                excel_file.unlink()
+            except OSError:
+                continue
+
+
+def _clear_uploaded_pdf_files() -> None:
+    for pdf_path in uploaded_pdf_dir().glob("*.pdf"):
+        resolved = str(pdf_path.resolve())
+        try:
+            pdf_path.unlink()
+        except OSError:
+            continue
+        PDF_EXTRACTION_CACHE.pop(resolved, None)
+        prefix = f"{current_project()}:"
+        for pdf_id, registered in list(PDF_REGISTRY.items()):
+            if pdf_id.startswith(prefix) and str(registered.resolve()) == resolved:
+                PDF_REGISTRY.pop(pdf_id, None)
+
+
 def _remember_invoice(extracted: ExtractedInvoiceData, excel_record: Optional[ALBExcelRecord]) -> None:
     category = excel_record.repair_category if excel_record and excel_record.repair_category else ""
     database.save_invoice(
@@ -501,9 +535,15 @@ def delete_invoices_by_invoice_number(req: BulkDeleteByInvoiceRequest) -> dict:
 @app.post("/api/admin/invoices/delete-all")
 def delete_uploaded_task() -> dict:
     result = database.delete_all_invoices()
-    if not result["deleted"]:
+    leftover_pdfs = list(uploaded_pdf_dir().glob("*.pdf"))
+    leftover_excels = [path for path in uploaded_excel_dir().glob("*") if path.is_file()] if uploaded_excel_dir().exists() else []
+    leftover_excel_rows = list_excel_records(excel_path())
+    if not result["deleted"] and not leftover_pdfs and not leftover_excels and not leftover_excel_rows:
         raise HTTPException(status_code=404, detail="There is no uploaded invoice data to delete.")
     _delete_saved_invoice_files(result)
+    _clear_uploaded_pdf_files()
+    _clear_uploaded_excel_files()
+    clear_excel_tracker(excel_path())
     return {"deleted": result["deleted"]}
 
 
@@ -651,7 +691,7 @@ def upload_excel(req: UploadExcelRequest) -> dict:
     if not database.list_invoice_records():
         raise HTTPException(
             status_code=400,
-            detail="Upload the invoice PDFs first. The spreadsheet is only used with PDFs.",
+            detail="Invoice PDFs are not added.",
         )
     safe_name = Path(req.filename).name
     if Path(safe_name).suffix.lower() not in (".xlsx", ".csv"):
@@ -713,10 +753,10 @@ def upload_pdf(req: UploadPDFRequest) -> LookupResponse:
             )
         stored_name = _invoice_storage_name(safe_name, True)
         dest_path = uploaded_pdf_dir() / stored_name
-        already_saved = False
+        reused_existing_file = False
         if dest_path.exists() and dest_path.read_bytes() == pdf_bytes:
             incoming_path.unlink(missing_ok=True)
-            already_saved = True
+            reused_existing_file = True
         else:
             incoming_extracted = _extract_and_register(incoming_path)
             invoice_number = str(incoming_extracted.invoice_number.value or "").strip()
@@ -724,7 +764,7 @@ def upload_pdf(req: UploadPDFRequest) -> LookupResponse:
             if existing_pdf is not None:
                 incoming_path.unlink(missing_ok=True)
                 dest_path = existing_pdf
-                already_saved = True
+                reused_existing_file = True
             else:
                 incoming_path.replace(dest_path)
     except HTTPException:
@@ -734,14 +774,16 @@ def upload_pdf(req: UploadPDFRequest) -> LookupResponse:
         incoming_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"PDF extraction failed: {exc}") from exc
 
-    if not already_saved:
-        database.save_document(dest_path.name, "pdf", pdf_bytes)
     try:
         extracted = _extract_and_register(dest_path)
     except Exception as exc:
-        if not already_saved:
+        if not reused_existing_file:
             dest_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"PDF extraction failed: {exc}") from exc
+
+    already_saved = _invoice_is_saved(extracted)
+    if not reused_existing_file:
+        database.save_document(dest_path.name, "pdf", pdf_bytes)
 
     effective_po = (req.po_number or str(extracted.po_number.value or "")).strip()
     invoice_number = str(extracted.invoice_number.value or "").strip()

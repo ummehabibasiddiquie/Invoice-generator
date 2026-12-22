@@ -293,6 +293,22 @@ def find_excel_record_by_invoice_number(excel_path: Path, invoice_number: str) -
     return None
 
 
+def clear_excel_tracker(excel_path: Path) -> int:
+    """Remove every data row from the task spreadsheet and keep the header row."""
+    if not excel_path.exists():
+        return 0
+    wb = openpyxl.load_workbook(excel_path)
+    try:
+        ws = wb.active
+        removed = max(ws.max_row - 1, 0)
+        if removed:
+            ws.delete_rows(2, removed)
+            wb.save(excel_path)
+        return removed
+    finally:
+        wb.close()
+
+
 def delete_excel_rows(
     excel_path: Path,
     *,

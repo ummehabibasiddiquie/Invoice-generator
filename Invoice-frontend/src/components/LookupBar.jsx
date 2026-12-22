@@ -1,4 +1,5 @@
 import React from "react";
+import LookupLoader from "./LookupLoader";
 
 export default function LookupBar({
   poSearch,
@@ -8,6 +9,7 @@ export default function LookupBar({
   showPdf,
   onTogglePdf,
   lookupWarnings,
+  lookupLoading = false,
   project = "corrigo",
 }) {
   return (
@@ -28,13 +30,15 @@ export default function LookupBar({
             value={poSearch}
             onChange={(e) => onPoSearchChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") onLookupPO(poSearch);
+              if (e.key === "Enter" && !lookupLoading) onLookupPO(poSearch);
             }}
+            disabled={lookupLoading}
           />
-          <button type="button" className="shell-btn" onClick={() => onLookupPO(poSearch)}>
-            Open
+          <button type="button" className="shell-btn" onClick={() => onLookupPO(poSearch)} disabled={lookupLoading}>
+            {lookupLoading ? "Opening..." : "Open"}
           </button>
         </div>
+        {lookupLoading ? <LookupLoader /> : null}
         {selectedPdfId && (
           <button type="button" className="shell-link" onClick={onTogglePdf}>
             {showPdf ? "Hide source PDF" : "Show source PDF"}
