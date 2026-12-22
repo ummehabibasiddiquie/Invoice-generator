@@ -1,40 +1,37 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { fetchJson } from "../utils/invoiceHelpers";
 
-export default function AdminPage() {
-  const [poNumber, setPoNumber] = useState("");
-  const [message, setMessage] = useState("");
+export default function AdminPage({ onDeleted, project = "corrigo" }) {
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [notice, setNotice] = useState(null);
   const [deleting, setDeleting] = useState(false);
-  const [recentlyDeleted, setRecentlyDeleted] = useState([]);
-
-  const loadRecentlyDeleted = useCallback(async () => {
-    try {
-      const result = await fetchJson("/api/admin/invoices");
-      setRecentlyDeleted(result.recently_deleted || []);
-    } catch (err) {
-      console.error("Failed loading recently deleted POs:", err);
-    }
-  }, []);
-
-  useEffect(() => { loadRecentlyDeleted(); }, [loadRecentlyDeleted]);
 
   const deleteInvoice = async (event) => {
     event.preventDefault();
-    const pos = [...new Set(poNumber.split(/[\s,;]+/).map((po) => po.trim()).filter(Boolean))];
-    if (!pos.length || deleting) return;
+    const invoiceNumbers = [...new Set(invoiceNumber.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean))];
+    if (!invoiceNumbers.length || deleting) return;
     setDeleting(true);
-    setMessage("");
+    setNotice(null);
     try {
-      const result = await fetchJson("/api/admin/invoices/delete-bulk", {
+      const result = await fetchJson("/api/admin/invoices/delete-by-invoice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ po_numbers: pos }),
+        body: JSON.stringify({ invoice_numbers: invoiceNumbers }),
       });
-      setMessage(`${result.deleted.length} of ${result.requested} PO numbers deleted.${result.missing.length ? ` Not found: ${result.missing.map((item) => item.po_number).join(", ")}` : ""}`);
-      setPoNumber("");
-      await loadRecentlyDeleted();
+      const deletedCount = result.deleted.length;
+      setNotice({
+        tone: result.missing.length ? "warn" : "ok",
+        title: deletedCount === 1 ? "Invoice deleted" : "Invoices deleted",
+        message: result.missing.length
+          ? `${deletedCount} invoice${deletedCount === 1 ? "" : "s"} deleted. Not found: ${result.missing.map((item) => item.invoice_number).join(", ")}.`
+          : deletedCount === 1
+            ? "1 invoice is deleted."
+            : `${deletedCount} invoices are deleted.`,
+      });
+      setInvoiceNumber("");
+      await onDeleted?.();
     } catch (err) {
-      setMessage(err.message);
+      setNotice({ tone: "warn", title: "Delete failed", message: err.message });
     } finally {
       setDeleting(false);
     }
@@ -42,42 +39,59 @@ export default function AdminPage() {
 
   return (
     <main className="admin-view">
-      <section className="card admin-delete-card">
-        <h2>Delete invoice data</h2>
-        {message && <div className="banner" role="status">{message}</div>}
+      <p className="page-kicker">Assistant manager</p>
+      <h2 className="page-title">Delete a task</h2>
+      <p className="page-lead">
+        Remove finished invoices from the database, the saved PDFs, and the invoices list. The category library is kept.
+      </p>
+      <section className="shell-card">
         <form className="po-delete-form" onSubmit={deleteInvoice}>
-          <label htmlFor="delete-po-number">PO numbers (one per line, or separated by commas/spaces)
+          <label htmlFor="delete-invoice-number">Invoice numbers (one per line, or separated by commas/spaces)
             <textarea
-              id="delete-po-number"
-              value={poNumber}
-              onChange={(event) => setPoNumber(event.target.value)}
-              placeholder="Enter PO numbers"
+              id="delete-invoice-number"
+              value={invoiceNumber}
+              onChange={(event) => setInvoiceNumber(event.target.value)}
+              placeholder="Enter invoice numbers"
               rows={7}
               autoComplete="off"
               required
             />
           </label>
-          <button className="btn btn-danger" type="submit" disabled={deleting || !poNumber.trim()}>
-            {deleting ? "Deleting..." : "Delete"}
+          <button className="shell-btn danger" type="submit" disabled={deleting || !invoiceNumber.trim()}>
+            {deleting ? "Deleting..." : "Delete these invoices"}
           </button>
         </form>
-      </section>
-      <section className="card admin-delete-card">
-        <h2>Last 10 deleted PO numbers</h2>
-        <div className="table-scroll">
-          <table className="tracker-table deleted-po-table">
-            <thead><tr><th>#</th><th>PO #</th><th>Deleted at</th></tr></thead>
-            <tbody>
-              {recentlyDeleted.length ? recentlyDeleted.map((item, index) => (
-                <tr key={`${item.po_number}-${item.deleted_at}`}>
-                  <td>{index + 1}</td>
-                  <td>{item.po_number}</td>
-                  <td>{new Date(item.deleted_at).toLocaleString()}</td>
-                </tr>
-              )) : <tr><td colSpan="3">No PO numbers have been deleted yet.</td></tr>}
-            </tbody>
-          </table>
-        </div>
+        <button
+          className="shell-btn danger"
+          type="button"
+          disabled={deleting}
+          onClick={async () => {
+            if (!window.confirm("Delete every uploaded invoice for this task?")) return;
+            setDeleting(true);
+            setNotice(null);
+            try {
+              await fetchJson("/api/admin/invoices/delete-all", { method: "POST" });
+              setNotice({
+                tone: "ok",
+                title: "All invoices deleted",
+                message: "All invoices are deleted.",
+              });
+              await onDeleted?.();
+            } catch (err) {
+              setNotice({ tone: "warn", title: "Delete failed", message: err.message });
+            } finally {
+              setDeleting(false);
+            }
+          }}
+        >
+          Delete all uploaded invoices
+        </button>
+        {notice && (
+          <div className={`upload-notice ${notice.tone || "info"}`} role={notice.tone === "warn" ? "alert" : "status"}>
+            <strong>{notice.title}</strong>
+            <span>{notice.message}</span>
+          </div>
+        )}
       </section>
     </main>
   );

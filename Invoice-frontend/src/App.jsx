@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useState } from "react";
 import TopBar from "./components/TopBar";
 import LookupBar from "./components/LookupBar";
+import UploadTask from "./components/UploadTask";
 import PdfViewerPane from "./components/PdfViewerPane";
 import CorrigoInvoiceModal from "./components/CorrigoInvoiceModal";
+import TjxInvoiceModal from "./components/TjxInvoiceModal";
 import ExcelTrackerTab from "./components/ExcelTrackerTab";
 import AdminPage from "./components/AdminPage";
-import { fetchJson } from "./utils/invoiceHelpers";
+import CategoryLibraryTab from "./components/CategoryLibraryTab";
+import { fetchJson, getActiveProject, PROJECTS, withProject } from "./utils/invoiceHelpers";
 
 const DEFAULT_CORRIGO_CTX = {
   action: "Create",
@@ -24,16 +27,50 @@ const DEFAULT_CONFIRMATIONS = {
   confirmed_low_confidence_fields: [],
 };
 
+function uploadStatusNotice(savedCount, alreadyCount) {
+  if (savedCount && alreadyCount) {
+    const savedLabel = savedCount === 1 ? "1 new invoice was saved" : `${savedCount} new invoices were saved`;
+    const alreadyLabel = alreadyCount === 1 ? "1 invoice already exists" : `${alreadyCount} invoices already exist`;
+    return {
+      tone: "warn",
+      title: "Some invoices already exist",
+      message: `${savedLabel}. ${alreadyLabel}.`,
+    };
+  }
+  if (alreadyCount) {
+    return {
+      tone: "warn",
+      title: alreadyCount === 1 ? "Invoice already exists" : "Invoices already exist",
+      message: alreadyCount === 1
+        ? "This invoice already exists. You can open it by invoice number."
+        : `These ${alreadyCount} invoices already exist. You can open them by invoice number.`,
+    };
+  }
+  if (savedCount) {
+    return {
+      tone: "ok",
+      title: savedCount === 1 ? "Invoice saved" : "Invoices saved",
+      message: savedCount === 1
+        ? "1 invoice was saved. You can open it by invoice number."
+        : `${savedCount} invoices were saved. You can open them by invoice number.`,
+    };
+  }
+  return {
+    tone: "warn",
+    title: "No invoices saved",
+    message: "No PDFs were uploaded.",
+  };
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState(window.location.pathname === "/admin" ? "admin" : "workspace");
+  const project = getActiveProject();
   const agentName = "Universal Agent";
   const [saveState, setSaveState] = useState("Saved to database");
   const [poSearch, setPoSearch] = useState("");
   const [quickRecords, setQuickRecords] = useState([]);
   const [lookupWarnings, setLookupWarnings] = useState([]);
-  const [pdfUploadStatus, setPdfUploadStatus] = useState("");
-  const [duplicatePo, setDuplicatePo] = useState(null);
-
+  const [uploadNotices, setUploadNotices] = useState([]);
   const [extracted, setExtracted] = useState(null);
   const [excelRecord, setExcelRecord] = useState(null);
   const [validation, setValidation] = useState(null);
@@ -49,12 +86,12 @@ export default function App() {
 
   const loadExcelRecords = useCallback(async () => {
     try {
-      const data = await fetchJson("/api/excel/records");
+      const data = await fetchJson("/api/invoices");
       setQuickRecords(data.records || []);
     } catch (err) {
-      console.error("Failed loading Excel records:", err);
+      console.error("Failed loading invoices:", err);
     }
-  }, []);
+  }, [project]);
 
   const runValidation = useCallback(
     async (nextExtracted, nextExcel, nextCtx, nextConfs, nextRepairCat) => {
@@ -109,17 +146,16 @@ export default function App() {
     }, 500);
     const flushOnClose = () => {
       const body = new Blob([JSON.stringify(payload)], { type: "application/json" });
-      if (navigator.sendBeacon) navigator.sendBeacon("/api/invoices/autosave", body);
+      if (navigator.sendBeacon) navigator.sendBeacon(withProject("/api/invoices/autosave"), body);
     };
     window.addEventListener("pagehide", flushOnClose);
     return () => { clearTimeout(timer); window.removeEventListener("pagehide", flushOnClose); };
   }, [extracted, excelRecord, corrigoCtx, confirmations, repairCategoryOverride, agentName]);
 
   const applyLookupResponse = (data) => {
-    setDuplicatePo(data.duplicate_po ? { ...data.duplicate_po, po_number: data.po_number } : null);
     const draft = data.saved_draft || {};
-    setExcelRecord(draft.excel_record || data.excel_record);
-    setExtracted(draft.extracted || data.extracted);
+    setExcelRecord(data.excel_record || draft.excel_record);
+    setExtracted(data.extracted || draft.extracted);
     setLookupWarnings(data.lookup_warnings || []);
     setShowPdf(false);
     setCurrentPage(1);
@@ -127,15 +163,15 @@ export default function App() {
     setConfirmations(draft.confirmations || DEFAULT_CONFIRMATIONS);
     setSubmitResultMessage("");
     setCorrigoCtx(draft.corrigo || { ...DEFAULT_CORRIGO_CTX });
-    setRepairCategoryOverride(draft.repair_category_override ?? data.excel_record?.repair_category ?? "");
+    setRepairCategoryOverride(data.excel_record?.repair_category || draft.repair_category_override || "");
   };
 
   const handleLookupPO = useCallback(async (po) => {
     const cleaned = (po || "").trim();
     if (!cleaned) return;
-    setPdfUploadStatus("");
+    setUploadNotices([]);
     try {
-      const data = await fetchJson(`/api/lookup?po_number=${encodeURIComponent(cleaned)}`);
+      const data = await fetchJson(`/api/lookup-invoice?invoice_number=${encodeURIComponent(cleaned)}`);
       applyLookupResponse(data);
     } catch (err) {
       setLookupWarnings([err.message]);
@@ -149,17 +185,21 @@ export default function App() {
     reader.readAsDataURL(file);
   });
 
-  const handleUploadPdf = async (files) => {
+    const handleUploadPdf = async (files) => {
     const selectedFiles = Array.from(files || []);
-    if (!selectedFiles.length) return;
-    setPdfUploadStatus(`Uploading ${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"}...`);
+    if (!selectedFiles.length) return { loadedCount: 0 };
+    setUploadNotices([{
+      tone: "info",
+      title: "Uploading invoices",
+      message: `Saving ${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"}...`,
+    }]);
     const warnings = [];
     const uploaded = [];
-    let lastData = null;
+    const alreadySaved = [];
     let replacePreviousUploads = true;
     for (const file of selectedFiles) {
       try {
-        lastData = await fetchJson("/api/upload-pdf", {
+        const data = await fetchJson("/api/upload-pdf", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -169,58 +209,53 @@ export default function App() {
             replace_previous_uploads: replacePreviousUploads,
           }),
         });
-        if (lastData.extracted) uploaded.push(lastData.extracted);
+        if (data.extracted && data.already_saved) {
+          alreadySaved.push(data.extracted);
+        } else if (data.extracted) {
+          uploaded.push(data.extracted);
+        } else if (data.lookup_warnings?.length) {
+          warnings.push(...data.lookup_warnings);
+        }
         replacePreviousUploads = false;
       } catch (err) {
         warnings.push(`${file.name}: ${err.message}`);
       }
     }
-    setPdfUploadStatus(
-      uploaded.length
-        ? uploaded.length > 1 && uploaded.length === selectedFiles.length
-          ? "Invoices Generated"
-          : `Uploaded ${uploaded.length} of ${selectedFiles.length} PDF${selectedFiles.length === 1 ? "" : "s"}${uploaded.length > 1 ? ". Search by PO # to open an invoice." : "."}`
-        : "No PDFs were uploaded."
-    );
-    if (uploaded.length > 1) {
-      setExtracted(null);
-      setExcelRecord(null);
-      setPoSearch("");
-      setRepairCategoryOverride("");
-      setCorrigoCtx({ ...DEFAULT_CORRIGO_CTX });
-      setConfirmations(DEFAULT_CONFIRMATIONS);
-      setSubmitResultMessage("");
-      setShowPdf(false);
-      setCurrentPage(1);
-      setActiveBboxField(null);
-      setLookupWarnings(warnings);
-      return;
-    }
-    if (lastData?.po_number) {
-      setPoSearch(lastData.po_number);
-      // Keep the freshly uploaded PDF's extracted data; PO lookup can select an older invoice draft.
-      applyLookupResponse(lastData);
-    } else if (lastData) {
-      applyLookupResponse(lastData);
-    }
-    setLookupWarnings(warnings);
+    const skipped = warnings.filter((message) => message.toLowerCase().includes("work order sheet"));
+    const otherWarnings = warnings.filter((message) => !message.toLowerCase().includes("work order sheet"));
+    setUploadNotices([
+      uploadStatusNotice(uploaded.length, alreadySaved.length),
+      ...(skipped.length
+        ? [{
+            tone: "warn",
+            title: skipped.length === 1 ? "Work order sheet skipped" : "Work order sheets skipped",
+            message: skipped.length === 1
+              ? "1 work order sheet was skipped. Only vendor invoices are saved."
+              : `${skipped.length} work order sheets were skipped. Only vendor invoices are saved.`,
+          }]
+        : []),
+      ...otherWarnings.map((message) => ({ tone: "warn", title: "Upload warning", message })),
+    ]);
+    await loadExcelRecords();
+    return { loadedCount: uploaded.length + alreadySaved.length };
   };
 
   const handleUploadExcel = async (file) => {
-    if (!file) return;
+    if (!file) return false;
     try {
-      const data = await fetchJson("/api/upload-excel", {
+      await fetchJson("/api/upload-excel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, content_base64: await fileAsDataUrl(file) }),
       });
       await loadExcelRecords();
-      if (poSearch.trim()) await handleLookupPO(poSearch);
-      setLookupWarnings([
-        `ALB file merged: ${data.records_added} new PO records added, ${data.records_updated} existing PO records updated (${data.records} total).`,
-      ]);
+      return true;
     } catch (err) {
-      setLookupWarnings([err.message]);
+      setUploadNotices((prev) => [
+        ...prev,
+        { tone: "warn", title: "Repair category not loaded", message: err.message },
+      ]);
+      return false;
     }
   };
 
@@ -284,38 +319,60 @@ export default function App() {
   };
 
   return (
-    <>
+    <div className="app-shell">
       <TopBar
         activeTab={activeTab}
+        invoiceCount={quickRecords.length}
         onSwitchTab={(tab) => {
           setActiveTab(tab);
-          const target = tab === "admin" ? "/admin" : "/";
-          if (window.location.pathname !== target) window.history.pushState({}, "", target);
+          window.scrollTo(0, 0);
+          const target = `${tab === "admin" ? "/admin" : "/"}?project=${project}`;
+          if (`${window.location.pathname}${window.location.search}` !== target) {
+            window.history.pushState({}, "", target);
+          }
           if (tab === "tracker") loadExcelRecords();
         }}
       />
+      <div className="app-main">
 
       {activeTab === "admin" ? (
-        <AdminPage />
+        <AdminPage key={project} onDeleted={loadExcelRecords} project={project} />
+      ) : activeTab === "library" ? (
+        <CategoryLibraryTab key={project} project={project} />
+      ) : activeTab === "upload" ? (
+        <main className="upload-view">
+          <p className="page-kicker">Team leader · {PROJECTS[project].label}</p>
+          <h2 className="page-title">Upload task</h2>
+          <p className="page-lead">
+            Upload the {project === "tjx" ? "TJX" : "Corrigo"} invoice PDFs here. You can open the invoices from Open an invoice.
+          </p>
+          <UploadTask
+            key={project}
+            onUploadPdf={handleUploadPdf}
+            onUploadExcel={handleUploadExcel}
+            onBeginUpload={() => setUploadNotices([])}
+            uploadNotices={uploadNotices}
+            invoiceCount={quickRecords.length}
+          />
+        </main>
       ) : activeTab === "workspace" ? (
         <main className="workspace">
-          <section className="workspace-intro">
-            <div>
-              <h2>Invoice Review</h2>
-            </div>
-          </section>
+          <p className="page-kicker">Agent · {PROJECTS[project].label}</p>
+          <h2 className="page-title">Open an invoice</h2>
+          <p className="page-lead">
+            {project === "tjx"
+              ? "Search by invoice number or PO. The invoice below stays in the ServiceChannel layout."
+              : "Search by invoice number or PO. The invoice below stays in the usual invoice layout."}
+          </p>
           <LookupBar
             poSearch={poSearch}
             onPoSearchChange={setPoSearch}
             onLookupPO={handleLookupPO}
-            onUploadPdf={handleUploadPdf}
-            onUploadExcel={handleUploadExcel}
-            pdfUploadStatus={pdfUploadStatus}
             selectedPdfId={extracted?.pdf_id}
             showPdf={showPdf}
             onTogglePdf={() => setShowPdf((v) => !v)}
             lookupWarnings={lookupWarnings}
-            duplicatePo={duplicatePo}
+            project={project}
           />
 
           {extracted && (
@@ -330,25 +387,31 @@ export default function App() {
               )}
 
               <div className="right-pane">
-                <CorrigoInvoiceModal
-                  extracted={extracted}
-                  excelRecord={excelRecord}
-                  duplicatePo={duplicatePo}
-                  validation={validation}
-                  poSearch={poSearch}
-                  repairCategoryOverride={repairCategoryOverride}
-                  confirmations={confirmations}
-                  submitResultMessage={submitResultMessage}
-                  onConfirmWoChange={(value) =>
-                    setConfirmations((prev) => ({ ...prev, confirm_wo_filename: value }))
-                  }
-                  onConfirmTaxChange={(value) =>
-                    setConfirmations((prev) => ({ ...prev, confirm_tax_absent_or_zero: value }))
-                  }
-                  onFieldChange={handleFieldChange}
-                  onToggleLowConf={handleToggleLowConf}
-                  onFocusField={handleFocusField}
-                />
+                {project === "tjx" ? (
+                  <TjxInvoiceModal
+                    extracted={extracted}
+                    excelRecord={excelRecord}
+                    poSearch={poSearch}
+                  />
+                ) : (
+                  <CorrigoInvoiceModal
+                    extracted={extracted}
+                    excelRecord={excelRecord}
+                    validation={validation}
+                    poSearch={poSearch}
+                    confirmations={confirmations}
+                    submitResultMessage={submitResultMessage}
+                    onConfirmWoChange={(value) =>
+                      setConfirmations((prev) => ({ ...prev, confirm_wo_filename: value }))
+                    }
+                    onConfirmTaxChange={(value) =>
+                      setConfirmations((prev) => ({ ...prev, confirm_tax_absent_or_zero: value }))
+                    }
+                    onFieldChange={handleFieldChange}
+                    onToggleLowConf={handleToggleLowConf}
+                    onFocusField={handleFocusField}
+                  />
+                )}
               </div>
             </section>
           )}
@@ -358,13 +421,10 @@ export default function App() {
         <ExcelTrackerTab
           records={quickRecords}
           onRefresh={loadExcelRecords}
-          onOpenPO={(po) => {
-            setActiveTab("workspace");
-            setPoSearch(po);
-            handleLookupPO(po);
-          }}
+          project={project}
         />
       )}
-    </>
+      </div>
+    </div>
   );
 }

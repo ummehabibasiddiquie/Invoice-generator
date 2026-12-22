@@ -1,8 +1,8 @@
 export const BUCKET_OPTIONS = [
   { id: "labor", label: "Labor" },
-  { id: "material", label: "Materials" },
   { id: "misc", label: "Miscellaneous" },
   { id: "services", label: "Services" },
+  { id: "material", label: "Materials" },
 ];
 
 export const META_LEFT_DEFS = [
@@ -38,8 +38,40 @@ export function statusClass(sopStatus) {
   return "danger";
 }
 
+export const PROJECTS = {
+  corrigo: { id: "corrigo", label: "Invoice - Corrigo" },
+  tjx: { id: "tjx", label: "Invoice - TJX" },
+};
+
+function readInitialProject() {
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem("invoice-project", "corrigo");
+  }
+  return "corrigo";
+}
+
+let activeProject = readInitialProject();
+
+export function getActiveProject() {
+  return "corrigo";
+}
+
+export function setActiveProject() {
+  activeProject = "corrigo";
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem("invoice-project", "corrigo");
+  }
+  return activeProject;
+}
+
+export function withProject(url) {
+  const value = String(url || "");
+  const join = value.includes("?") ? "&" : "?";
+  return `${value}${join}project=${encodeURIComponent(activeProject)}`;
+}
+
 export async function fetchJson(url, options = {}) {
-  const res = await fetch(url, options);
+  const res = await fetch(withProject(url), options);
   const data = await res.json();
   if (!res.ok) {
     const error = new Error(data.detail || "Request failed");
@@ -47,6 +79,15 @@ export async function fetchJson(url, options = {}) {
     throw error;
   }
   return data;
+}
+
+export function firstProductDescriptionLine(description) {
+  const text = String(description ?? "").replace(/\r\n?/g, "\n");
+  for (const line of text.split("\n")) {
+    const cleaned = line.replace(/\s+/g, " ").trim();
+    if (cleaned) return cleaned;
+  }
+  return text.replace(/\s+/g, " ").trim();
 }
 
 export function getUnifiedRows(extracted) {

@@ -22,6 +22,11 @@ Invoice-database/alb_pdfs/
 Invoice-database/alb_tracker.xlsx
 Invoice-database/*.sqlite3
 Invoice-database/*.sqlite3-*
+Invoice-database-tjx/uploads/
+Invoice-database-tjx/tjx_pdfs/
+Invoice-database-tjx/tjx_tracker.xlsx
+Invoice-database-tjx/*.sqlite3
+Invoice-database-tjx/*.sqlite3-*
 *.pdf
 *.xlsx
 *.xls

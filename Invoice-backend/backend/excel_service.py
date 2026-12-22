@@ -30,6 +30,11 @@ HEADER_MAP = {
     "timestamp": "timestamp",
     "validation results": "validation_results",
     "extracted data summary": "extracted_data_summary",
+    "name": "customer_name",
+    "site name": "site_name",
+    "invoice date": "invoice_date",
+    "solis notes": "solis_notes",
+    "division": "division",
 }
 FIELD_LABELS = {
     "po_number": "PO Number",
@@ -44,6 +49,11 @@ FIELD_LABELS = {
     "timestamp": "Timestamp",
     "validation_results": "Validation Results",
     "extracted_data_summary": "Extracted Data Summary",
+    "customer_name": "NAME",
+    "site_name": "SITE NAME",
+    "invoice_date": "INVOICE DATE",
+    "solis_notes": "SOLIS NOTES",
+    "division": "DIVISION",
 }
 
 STATUS_FILLS = {
@@ -55,6 +65,29 @@ STATUS_FILLS = {
     SOPStatus.VALIDATION_FAILED.value: PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid"),
     SOPStatus.PDF_EXTRACTION_FAILED.value: PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid"),
 }
+
+
+def identifiers_match(left: str, right: str) -> bool:
+    """Match PO and invoice numbers, including values whose only difference is a leading zero."""
+    a = str(left or "").strip()
+    b = str(right or "").strip()
+    if not a or not b:
+        return False
+    if a.casefold() == b.casefold():
+        return True
+    if a.isdigit() and b.isdigit():
+        return (a.lstrip("0") or "0") == (b.lstrip("0") or "0")
+    return False
+
+
+def _cell_text(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    if isinstance(val, int):
+        return str(val)
+    return str(val).strip()
 
 
 def _to_float(val) -> Optional[float]:
@@ -122,8 +155,7 @@ def list_excel_records(excel_path: Path) -> list[ALBExcelRecord]:
             c = cols.get(field_key)
             if not c:
                 return ""
-            v = ws.cell(row=row_idx, column=c).value
-            return "" if v is None else str(v).strip()
+            return _cell_text(ws.cell(row=row_idx, column=c).value)
 
         amt_col = cols.get("invoice_amount")
         amt_val = _to_float(ws.cell(row=row_idx, column=amt_col).value) if amt_col else None
@@ -143,6 +175,11 @@ def list_excel_records(excel_path: Path) -> list[ALBExcelRecord]:
                 timestamp=get_str("timestamp"),
                 validation_results=get_str("validation_results"),
                 extracted_data_summary=get_str("extracted_data_summary"),
+                customer_name=get_str("customer_name"),
+                site_name=get_str("site_name"),
+                invoice_date=get_str("invoice_date"),
+                solis_notes=get_str("solis_notes"),
+                division=get_str("division"),
             )
         )
 
@@ -239,13 +276,62 @@ def merge_excel_records(excel_path: Path, uploaded_path: Path) -> tuple[int, int
 
 
 def find_excel_record_by_po(excel_path: Path, po_number: str) -> Optional[ALBExcelRecord]:
-    target = po_number.strip().lower()
-    if not target:
+    if not po_number.strip():
         return None
     for rec in list_excel_records(excel_path):
-        if rec.po_number.strip().lower() == target:
+        if identifiers_match(rec.po_number, po_number):
             return rec
     return None
+
+
+def find_excel_record_by_invoice_number(excel_path: Path, invoice_number: str) -> Optional[ALBExcelRecord]:
+    if not str(invoice_number).strip():
+        return None
+    for rec in list_excel_records(excel_path):
+        if identifiers_match(rec.invoice_number, invoice_number):
+            return rec
+    return None
+
+
+def delete_excel_rows(
+    excel_path: Path,
+    *,
+    invoice_numbers: list[str] | None = None,
+    po_numbers: list[str] | None = None,
+) -> int:
+    """Remove tracker rows for a finished task. Rows that do not match are left in place."""
+    if not excel_path.exists():
+        return 0
+    invoice_numbers = invoice_numbers or []
+    po_numbers = po_numbers or []
+    if not invoice_numbers and not po_numbers:
+        return 0
+    wb = openpyxl.load_workbook(excel_path)
+    try:
+        ws = wb.active
+        cols = _get_col_indices(ws)
+        if "po_number" not in cols and "invoice_number" not in cols:
+            return 0
+        rows_to_delete: list[int] = []
+        for row_idx in range(2, ws.max_row + 1):
+            po_value = _cell_text(ws.cell(row=row_idx, column=cols["po_number"]).value) if "po_number" in cols else ""
+            invoice_value = (
+                _cell_text(ws.cell(row=row_idx, column=cols["invoice_number"]).value)
+                if "invoice_number" in cols
+                else ""
+            )
+            matched = any(identifiers_match(invoice_value, number) for number in invoice_numbers) or any(
+                identifiers_match(po_value, number) for number in po_numbers
+            )
+            if matched:
+                rows_to_delete.append(row_idx)
+        for row_idx in reversed(rows_to_delete):
+            ws.delete_rows(row_idx)
+        if rows_to_delete:
+            wb.save(excel_path)
+        return len(rows_to_delete)
+    finally:
+        wb.close()
 
 
 def update_excel_record(

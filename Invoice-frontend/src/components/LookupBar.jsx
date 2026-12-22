@@ -1,162 +1,46 @@
-import React, { useState } from "react";
+import React from "react";
 
 export default function LookupBar({
   poSearch,
   onPoSearchChange,
   onLookupPO,
-  onUploadPdf,
-  onUploadExcel,
-  pdfUploadStatus,
   selectedPdfId,
   showPdf,
   onTogglePdf,
   lookupWarnings,
-  duplicatePo,
+  project = "corrigo",
 }) {
-  const [dragOver, setDragOver] = useState(false);
-  const [selectedPdfFiles, setSelectedPdfFiles] = useState([]);
-  const [selectedExcelFile, setSelectedExcelFile] = useState(null);
-  const [fileSelectionWarning, setFileSelectionWarning] = useState("");
-
-  const handleDrop = (e) => {
-    e.preventDefault();
-    setDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length) {
-      const droppedFiles = Array.from(e.dataTransfer.files);
-      const pdfFiles = droppedFiles.filter((file) => file.name.toLowerCase().endsWith(".pdf"));
-      setSelectedPdfFiles(pdfFiles);
-      setFileSelectionWarning(
-        pdfFiles.length === droppedFiles.length ? "" : "Only PDF files can be added here."
-      );
-    }
-  };
-
-  const submitSelectedFiles = async () => {
-    if (selectedPdfFiles.length && !selectedExcelFile) {
-      setFileSelectionWarning("Select an ALB CSV/Excel file with the PDF before submitting.");
-      return;
-    }
-    if (selectedPdfFiles.length) {
-      await onUploadPdf(selectedPdfFiles);
-      setSelectedPdfFiles([]);
-      setFileSelectionWarning("");
-    }
-    if (selectedExcelFile) {
-      await onUploadExcel(selectedExcelFile);
-      setSelectedExcelFile(null);
-    }
-  };
-
   return (
-    <section className="lookup-bar card">
-      <div className="lookup-controls">
-        <div className="upload-selection-group">
-          <label
-            className={`dropzone-compact ${dragOver ? "dragover" : ""}`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOver(true);
+    <section className="shell-card">
+      <div className="shell-step">
+        <h3>Open by invoice number or PO</h3>
+        <p>
+          {project === "tjx"
+            ? "Search the invoice number or PO. The invoice below stays in the ServiceChannel layout."
+            : "Search the invoice number or PO. The invoice below stays in the usual invoice layout."}
+        </p>
+        <div className="shell-field">
+          <input
+            id="poSearchInput"
+            type="text"
+            placeholder="155697 or 00092460"
+            aria-label="Invoice number or PO"
+            value={poSearch}
+            onChange={(e) => onPoSearchChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") onLookupPO(poSearch);
             }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={handleDrop}
-          >
-            <input
-              type="file"
-              accept=".pdf,application/pdf"
-              multiple
-              hidden
-              onChange={(e) => {
-                if (e.target.files?.length) {
-                  setSelectedPdfFiles(Array.from(e.target.files));
-                  setFileSelectionWarning("");
-                }
-                e.target.value = "";
-              }}
-            />
-            <span className="dropzone-icon">PDF</span>
-            <div>
-              <strong>Vendor Invoice PDFs</strong>
-              {selectedPdfFiles.length > 0 && (
-                <div className="muted-small">
-                  {`${selectedPdfFiles.length} PDF${selectedPdfFiles.length === 1 ? "" : "s"} selected; submit to upload`}
-                </div>
-              )}
-            </div>
-          </label>
-          <label className="dropzone-compact excel-dropzone">
-            <input
-              type="file"
-              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              hidden
-              onChange={(e) => {
-                if (e.target.files?.[0]) {
-                  setSelectedExcelFile(e.target.files[0]);
-                  setFileSelectionWarning("");
-                }
-                e.target.value = "";
-              }}
-            />
-            <span className="dropzone-icon">CSV / XLSX</span>
-            <div>
-              <strong>ALB CSV / Excel</strong>
-              {selectedExcelFile && (
-                <div className="muted-small">{selectedExcelFile.name}</div>
-              )}
-            </div>
-          </label>
-          <button
-            type="button"
-            className="upload-submit"
-            disabled={!selectedPdfFiles.length && !selectedExcelFile}
-            onClick={submitSelectedFiles}
-          >
-            Submit
+          />
+          <button type="button" className="shell-btn" onClick={() => onLookupPO(poSearch)}>
+            Open
           </button>
         </div>
-
-        <div className="po-search-card">
-          <div className="po-search-heading">
-            <label htmlFor="poSearchInput">PO #</label>
-            {duplicatePo && <strong className="duplicate-po-badge">Duplicate PO #</strong>}
-          </div>
-          <div className="po-input-row">
-            <input
-              id="poSearchInput"
-              type="text"
-              placeholder="e.g. 01662439"
-              value={poSearch}
-              onChange={(e) => onPoSearchChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") onLookupPO(poSearch);
-              }}
-            />
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => onLookupPO(poSearch)}
-            >
-              Open Invoice
-            </button>
-          </div>
-          {selectedPdfId && (
-            <button type="button" className="source-pdf-toggle" onClick={onTogglePdf}>
-              {showPdf ? "Hide Source PDF" : "Show Source PDF"}
-            </button>
-          )}
-          {duplicatePo && (
-            <div className="duplicate-po-inline" role="alert">
-              Previous invoice found for PO {duplicatePo.po_number} ({duplicatePo.updated_at}).
-            </div>
-          )}
-        </div>
+        {selectedPdfId && (
+          <button type="button" className="shell-link" onClick={onTogglePdf}>
+            {showPdf ? "Hide source PDF" : "Show source PDF"}
+          </button>
+        )}
       </div>
-
-      {fileSelectionWarning && (
-        <div className="upload-selection-warning" role="alert">{fileSelectionWarning}</div>
-      )}
-      {pdfUploadStatus && !selectedPdfId && (
-        <div className="pdf-upload-status" role="status">{pdfUploadStatus}</div>
-      )}
 
       {lookupWarnings && lookupWarnings.length > 0 && (
         <div className="banner">{lookupWarnings.join(" | ")}</div>

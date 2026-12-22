@@ -2,12 +2,13 @@ import React from "react";
 import {
   META_LEFT_DEFS,
   META_RIGHT_DEFS,
+  firstProductDescriptionLine,
   getUnifiedRows,
   money,
   statusClass,
 } from "../utils/invoiceHelpers";
 
-function normalizeCompletionNote(value) {
+function toParagraph(value) {
   return String(value ?? "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
@@ -21,46 +22,23 @@ function normalizeCompletionNote(value) {
     .filter(Boolean)
     .join(" ")
     .replace(/^Note\.\s*/i, "")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
-function splitWorkDescription(value, completionNotes) {
+function textAfterCompletionNote(value) {
   const text = String(value ?? "");
-  const marker = /(?:^|\n)Completion Notes?:[ \t]*/i.exec(text);
-  if (marker) {
-    const noteStart = marker.index + marker[0].length;
-    return {
-      description: "",
-      completionNote: normalizeCompletionNote(text.slice(noteStart)),
-      hasCompletionNote: true,
-    };
-  }
-
-  const separateNote = normalizeCompletionNote(completionNotes);
-  if (separateNote) {
-    return {
-      description: "",
-      completionNote: separateNote,
-      hasCompletionNote: true,
-    };
-  }
-
-  const noteOnly = text.match(/^\s*Note\.\s*/i);
-  if (noteOnly) {
-    return {
-      description: "",
-      completionNote: normalizeCompletionNote(text.slice(noteOnly[0].length)),
-      hasCompletionNote: true,
-    };
-  }
-
-  return { description: text, completionNote: "", hasCompletionNote: false };
+  const marker = /Completion\s+Notes?\s*:/i.exec(text);
+  if (!marker) return "";
+  return toParagraph(text.slice(marker.index + marker[0].length));
 }
 
-function joinWorkDescription(description, completionNote, hasCompletionNote) {
-  if (!hasCompletionNote) return description;
-  const separator = description ? "\n" : "";
-  return `${description}${separator}Completion Note: ${normalizeCompletionNote(completionNote)}`;
+function completionNoteParagraph(workDescription, completionNotes) {
+  return (
+    textAfterCompletionNote(workDescription) ||
+    textAfterCompletionNote(completionNotes) ||
+    toParagraph(completionNotes)
+  );
 }
 
 function MetaFieldRow({ def, extracted, confirmations, onToggleLowConf, onFocusField }) {
@@ -98,10 +76,8 @@ function MetaFieldRow({ def, extracted, confirmations, onToggleLowConf, onFocusF
 export default function CorrigoInvoiceModal({
   extracted,
   excelRecord,
-  duplicatePo,
   validation,
   poSearch,
-  repairCategoryOverride,
   confirmations,
   submitResultMessage,
   onConfirmWoChange,
@@ -121,7 +97,7 @@ export default function CorrigoInvoiceModal({
 
   const unifiedRows = getUnifiedRows(extracted);
   const wdField = extracted?.work_description || { value: "", confidence: 0 };
-  const workDescription = splitWorkDescription(
+  const workDoneParagraph = completionNoteParagraph(
     wdField.value,
     extracted?.completion_notes?.value
   );
@@ -140,7 +116,6 @@ export default function CorrigoInvoiceModal({
           <span className={`status-pill ${excelRecord ? "success" : "warning"}`}>
             {excelRecord ? `Excel Row #${excelRecord.row_index}` : "Excel: No Match"}
           </span>
-          {duplicatePo && <strong className="duplicate-row-label">Duplicate PO #</strong>}
         </div>
       </div>
 
@@ -165,12 +140,6 @@ export default function CorrigoInvoiceModal({
         <div>
           <span>Excel PDF File</span>
           <strong>{excelRecord?.pdf_filename || "—"}</strong>
-        </div>
-        <div>
-          <span>Repair Category (Excel)</span>
-          <strong>
-            {excelRecord ? excelRecord.repair_category || "Missing in Excel" : "Missing"}
-          </strong>
         </div>
       </div>
 
@@ -243,7 +212,7 @@ export default function CorrigoInvoiceModal({
                           bucket === "misc" ? "Miscellaneous" : "Services"
                         }</td>
                         <td>
-                          <input type="text" value={item.description ?? ""} readOnly aria-readonly="true" />
+                          <input type="text" value={firstProductDescriptionLine(item.description)} readOnly aria-readonly="true" />
                         </td>
                         <td>
                           <div className="qty-cell-wrap">
@@ -275,13 +244,13 @@ export default function CorrigoInvoiceModal({
                     Labor: <strong>{money(laborSum)}</strong>
                   </span>
                   <span>
-                    Materials: <strong>{money(materialsSum)}</strong>
-                  </span>
-                  <span>
                     Miscellaneous: <strong>{money(miscSum)}</strong>
                   </span>
                   <span>
                     Services: <strong>{money(servicesSum)}</strong>
+                  </span>
+                  <span>
+                    Materials: <strong>{money(materialsSum)}</strong>
                   </span>
                 </div>
               </div>
@@ -309,16 +278,6 @@ export default function CorrigoInvoiceModal({
             <div className="completion-grid">
               <div className="completion-left">
                 <label className="corrigo-field-row">
-                  <span>REPAIR CATEGORY</span>
-                  <input
-                    type="text"
-                    value={repairCategoryOverride}
-                    readOnly
-                    aria-readonly="true"
-                  />
-                </label>
-
-                <label className="corrigo-field-row">
                   <span>REPAIR CODE</span>
                   <input
                     type="text"
@@ -341,40 +300,15 @@ export default function CorrigoInvoiceModal({
 
               <div className="completion-right">
                 <span className="meta-key">WORK DONE DESCRIPTION</span>
-                <div
-                  className={`work-description-editor ${
-                    workDescription.description ? "has-description" : "completion-note-only"
-                  }`}
-                >
-                  {(workDescription.description || !workDescription.hasCompletionNote) && (
-                    <textarea
-                      className="work-description-main"
-                      placeholder="Work Done Description"
-                      value={workDescription.description}
-                      onFocus={() => onFocusField("work_description")}
-                      onChange={(e) =>
-                        onFieldChange(
-                          "work_description",
-                          joinWorkDescription(
-                            e.target.value,
-                            workDescription.completionNote,
-                            workDescription.hasCompletionNote
-                          )
-                        )
-                      }
-                    />
-                  )}
-                  {workDescription.hasCompletionNote && (
-                    <div className="completion-note-editor">
-                      <strong>Completion Note:</strong>
-                      <textarea
-                        aria-label="Completion Note"
-                        value={workDescription.completionNote}
-                        readOnly
-                        onFocus={() => onFocusField("work_description")}
-                      />
-                    </div>
-                  )}
+                <div className="work-description-editor completion-note-only">
+                  <textarea
+                    className="work-description-main"
+                    aria-label="Work Done Description"
+                    placeholder="Work Done Description"
+                    value={workDoneParagraph}
+                    readOnly
+                    onFocus={() => onFocusField("work_description")}
+                  />
                 </div>
                 {wdLow && (
                   <label className="field-confirm-row">

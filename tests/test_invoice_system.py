@@ -25,6 +25,7 @@ from backend.main import (
     get_pdf_page_image,
     health,
     list_uploaded_pdfs,
+    lookup_by_invoice_number,
     lookup_by_po,
     upload_excel,
     upload_pdf,
@@ -58,8 +59,8 @@ class TestInvoiceAutomation(unittest.TestCase):
         excel_rec = find_excel_record_by_po(ALB_EXCEL, "PO-100451")
 
         self.assertEqual(extracted.invoice_number.value, "INV-90451")
-        self.assertEqual(len(extracted.labor_entries), 2)
-        self.assertEqual(len(extracted.material_entries), 2)
+        self.assertEqual(len(extracted.labor_entries), 0)
+        self.assertEqual(len(extracted.material_entries), 4)
         self.assertAlmostEqual(extracted.invoice_total.value, 777.60, places=2)
         self.assertIsNotNone(extracted.invoice_total.bbox)
 
@@ -243,8 +244,16 @@ class TestInvoiceAutomation(unittest.TestCase):
     def test_albertsons_corrigo_bucket_routing(self):
         self.assertEqual(classify_corrigo_bucket("Freight"), "Misc")
         self.assertEqual(classify_corrigo_bucket("Trip Charge-Interior"), "Misc")
+        self.assertEqual(classify_corrigo_bucket("Trip Charge Emergency"), "Misc")
+        self.assertEqual(classify_corrigo_bucket("Trip Charge Emergency - Albertsons T&M"), "Materials")
         self.assertEqual(classify_corrigo_bucket("Maintenance Fee"), "Services")
         self.assertEqual(classify_corrigo_bucket("Labor Hours Interior Lighting"), "Labor")
+        self.assertEqual(classify_corrigo_bucket("Labor Hours Electrician"), "Labor")
+        self.assertEqual(classify_corrigo_bucket("Labor Hours Interior Lighting - Including Travel"), "Labor")
+        self.assertEqual(classify_corrigo_bucket("Labor Hours Exterior Lighting - Including travel"), "Labor")
+        self.assertEqual(classify_corrigo_bucket("Labor Hours Exterior Lighting - Travel Included"), "Labor")
+        self.assertEqual(classify_corrigo_bucket("Labor Hours Interior Lighting Emergency - T&M Albertsons"), "Labor")
+        self.assertEqual(classify_corrigo_bucket("Labor Electrician"), "Materials")
         self.assertEqual(classify_corrigo_bucket("ICN4P16-TLED-N - Albertsons T&M"), "Materials")
         self.assertEqual(classify_corrigo_bucket("13T8 LED/48-3500 IF DIM - Albertsons"), "Materials")
         self.assertEqual(classify_corrigo_bucket("Extra Wire Connectors & Mounting Clips"), "Materials")
@@ -585,6 +594,126 @@ class TestFastAPIEndpoints(unittest.TestCase):
             )
             self.assertIn("INVOICE_EXCEEDS_NTE", {it.code for it in report_nte.items})
             self.assertFalse(report_nte.can_submit)
+
+    def test_agent_opens_invoice_by_number_and_work_order_sheet_is_skipped(self):
+        import fitz
+        import openpyxl
+        from io import BytesIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tracker_path = tmp_path / "alb_tracker.xlsx"
+            uploaded_pdf_dir = tmp_path / "uploads"
+            uploaded_excel_dir = uploaded_pdf_dir / "excel"
+            alb_pdf_dir = tmp_path / "alb_pdfs"
+            uploaded_pdf_dir.mkdir()
+            uploaded_excel_dir.mkdir()
+            alb_pdf_dir.mkdir()
+            db_path = tmp_path / "invoice_history.sqlite3"
+
+            workbook = openpyxl.Workbook()
+            sheet = workbook.active
+            sheet.append(["PO #", "INVOICE #", "REPAIR CATEGORY"])
+            sheet.append(["01662439", 155802, "PM"])
+            buffer = BytesIO()
+            workbook.save(buffer)
+            workbook.close()
+
+            invoice_pdf = tmp_path / "invoice.pdf"
+            invoice_doc = fitz.open()
+            invoice_page = invoice_doc.new_page()
+            invoice_page.insert_text(
+                (72, 72),
+                "Invoice\nDATE\n12/08/2026\nINVOICE NUMBER\n155802\nTERMS\nNET 60\nInvoice Total:\n$10.00",
+                fontsize=11,
+                fontname="helv",
+            )
+            invoice_doc.save(invoice_pdf)
+            invoice_doc.close()
+
+            work_order_pdf = tmp_path / "work-order.pdf"
+            work_order_doc = fitz.open()
+            work_order_page = work_order_doc.new_page()
+            work_order_page.insert_text(
+                (72, 72),
+                "Work Order\nDATE\n12/02/2026\nPO#\n01662439",
+                fontsize=11,
+                fontname="helv",
+            )
+            work_order_doc.save(work_order_pdf)
+            work_order_doc.close()
+
+            with (
+                patch("backend.main.ALB_EXCEL_PATH", tracker_path),
+                patch("backend.main.ALB_PDF_DIR", alb_pdf_dir),
+                patch("backend.main.UPLOADED_PDF_DIR", uploaded_pdf_dir),
+                patch("backend.main.UPLOADED_EXCEL_DIR", uploaded_excel_dir),
+                patch("backend.database.DB_PATH", db_path),
+            ):
+                database.initialize()
+                upload_excel(
+                    UploadExcelRequest(
+                        filename="alb.xlsx",
+                        content_base64=base64.b64encode(buffer.getvalue()).decode("ascii"),
+                    )
+                )
+                skipped = upload_pdf(
+                    UploadPDFRequest(
+                        filename="ALB.0166_invoice_155802_01662439.pdf",
+                        content_base64=base64.b64encode(work_order_pdf.read_bytes()).decode("ascii"),
+                    )
+                )
+                saved = upload_pdf(
+                    UploadPDFRequest(
+                        filename="ALB.0166_invoice_155802_01662439_WO.pdf",
+                        content_base64=base64.b64encode(invoice_pdf.read_bytes()).decode("ascii"),
+                    )
+                )
+                opened = lookup_by_invoice_number("155802")
+
+            self.assertEqual(skipped.extracted, None)
+            self.assertTrue(any("work order" in warning.lower() for warning in skipped.lookup_warnings))
+            self.assertEqual(saved.extracted.invoice_number.value, "155802")
+            self.assertFalse(saved.extracted.pdf_filename.endswith("_WO.pdf"))
+            self.assertEqual(saved.excel_record.repair_category, "PM")
+            self.assertEqual(opened.extracted.invoice_number.value, "155802")
+            self.assertEqual(opened.excel_record.repair_category, "PM")
+            self.assertEqual(
+                [path.name for path in uploaded_pdf_dir.glob("*.pdf")],
+                ["ALB.0166_invoice_155802_01662439.pdf"],
+            )
+
+    def test_category_library_keeps_descriptions_after_invoices_are_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "invoice_history.sqlite3"
+            payload = {
+                "extracted": {
+                    "invoice_number": {"value": "155802"},
+                    "labor_entries": [{"description": "Labor Hours Interior Lighting"}],
+                    "material_entries": [{"description": "13T8 LED"}],
+                    "misc_entries": [{"description": "Trip Charge-Interior"}],
+                    "services_entries": [{"description": "Maintenance Fee"}],
+                },
+                "repair_category_override": "PM",
+            }
+            with patch("backend.database.DB_PATH", db_path):
+                database.initialize()
+                database.save_invoice("pdf-a", "a.pdf", "01662439", "Agent", payload, invoice_number="155802")
+                database.save_invoice("pdf-a", "a.pdf", "01662439", "Agent", payload, invoice_number="155802")
+                database.save_invoice("pdf-b", "b.pdf", "01662440", "Agent", payload, invoice_number="155803")
+                library = database.list_category_library()
+                by_desc = {(row["category"], row["description"]): row for row in library["entries"]}
+                self.assertEqual(by_desc[("Labor", "Labor Hours Interior Lighting")]["seen_count"], 2)
+                self.assertEqual(by_desc[("Materials", "13T8 LED")]["seen_count"], 2)
+                self.assertTrue(by_desc[("Materials", "13T8 LED")]["first_seen_at"])
+                self.assertTrue(by_desc[("Materials", "13T8 LED")]["last_seen_at"])
+                materials = next(item for item in library["categories"] if item["category"] == "Materials")
+                self.assertEqual(materials["descriptions"], 1)
+                self.assertEqual(materials["times_seen"], 2)
+                database.delete_all_invoices()
+                self.assertEqual(database.list_invoices(), [])
+                kept = database.list_category_library()
+                self.assertEqual(len(kept["entries"]), 5)
 
 
 if __name__ == "__main__":

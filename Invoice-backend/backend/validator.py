@@ -130,21 +130,10 @@ def validate_and_build_payload(
             )
         )
 
-    # Rule: Repair category -> Use Excel's Repair Category value instead of manual lookup; block if missing
     resolved_repair_category = (
         (excel_record.repair_category.strip() if excel_record and excel_record.repair_category else "")
         or (repair_category_override.strip() if repair_category_override else "")
     )
-    if not resolved_repair_category:
-        items.append(
-            ValidationItem(
-                code="MISSING_REPAIR_CATEGORY",
-                severity=ValidationSeverity.BLOCK,
-                title="Missing Repair Category",
-                message="Repair Category is missing in the ALB Excel record (and no override provided).",
-                field="repair_category",
-            )
-        )
 
     # Compute line-item totals vs PDF total vs Excel vs Corrigo
     labor_sum = (

@@ -54,7 +54,7 @@ class MaterialEntry(BaseModel):
 
 
 class CorrigoLineItem(BaseModel):
-    bucket: Literal["Labor", "Materials", "Misc", "Services"]
+    bucket: Literal["Labor", "Materials", "Misc", "Services", "Travel", "Freight", "Other", "Material"]
     description: str
     quantity: float = 1.0
     rate: float = 0.0
@@ -110,6 +110,11 @@ class ALBExcelRecord(BaseModel):
     timestamp: str = ""
     validation_results: str = ""
     extracted_data_summary: str = ""
+    customer_name: str = ""
+    site_name: str = ""
+    invoice_date: str = ""
+    solis_notes: str = ""
+    division: str = ""
 
 
 class CorrigoContext(BaseModel):

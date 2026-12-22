@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { withProject } from "../utils/invoiceHelpers";
 
 export default function PdfViewerPane({
   extracted,
@@ -83,7 +84,7 @@ export default function PdfViewerPane({
           <div className="pdf-canvas-wrap">
             <img
               ref={imgRef}
-              src={`/api/pdfs/${encodeURIComponent(extracted.pdf_id)}/page/${currentPage}`}
+              src={withProject(`/api/pdfs/${encodeURIComponent(extracted.pdf_id)}/page/${currentPage}`)}
               alt="PDF Page Preview"
               onLoad={computeBox}
             />

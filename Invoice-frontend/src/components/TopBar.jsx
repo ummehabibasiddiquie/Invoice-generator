@@ -1,40 +1,34 @@
 import React from "react";
+import { withProject } from "../utils/invoiceHelpers";
 
-export default function TopBar({ activeTab, onSwitchTab }) {
+const NAV = [
+  { id: "workspace", label: "Open an invoice" },
+  { id: "upload", label: "Upload task" },
+  { id: "tracker", label: "Invoices" },
+  { id: "library", label: "Category library" },
+  { id: "admin", label: "Delete task" },
+];
+
+export default function TopBar({ activeTab, onSwitchTab, invoiceCount = 0 }) {
   return (
-    <header className="topbar">
-      <div className="topbar-left">
-        <div className="logo-badge">CI</div>
-        <div>
-          <h1>Corrigo Invoice Automation</h1>
-        </div>
-      </div>
-
-      <div className="topbar-right">
-        <div className="tab-switch">
+    <aside className="app-side">
+      <p className="app-side-kicker">Invoice Checker</p>
+      <p className="app-side-title">Invoices</p>
+      <nav className="app-nav" aria-label="Main">
+        {NAV.map((item) => (
           <button
+            key={item.id}
             type="button"
-            className={`tab-btn ${activeTab === "workspace" ? "active" : ""}`}
-            onClick={() => onSwitchTab("workspace")}
+            className={activeTab === item.id ? "active" : ""}
+            onClick={() => onSwitchTab(item.id)}
           >
-            Corrigo Invoice Form
+            {item.id === "tracker" ? `${item.label} (${invoiceCount})` : item.label}
           </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === "tracker" ? "active" : ""}`}
-            onClick={() => onSwitchTab("tracker")}
-          >
-            ALB Excel Tracker
-          </button>
-          <button type="button" className={`tab-btn ${activeTab === "admin" ? "active" : ""}`} onClick={() => onSwitchTab("admin")}>
-            Delete Data
-          </button>
-        </div>
-
-        <a className="btn btn-secondary" href="/api/excel/download" download>
-          Download Excel
-        </a>
+        ))}
+      </nav>
+      <div className="app-side-foot">
+        <a href={withProject("/api/excel/download")} download>Download spreadsheet</a>
       </div>
-    </header>
+    </aside>
   );
 }

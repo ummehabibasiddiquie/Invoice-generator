@@ -18,22 +18,175 @@ from .models import (
 )
 
 
+def _normalized_description(description: str) -> str:
+    return " ".join((description or "").strip().lower().split())
+
+
+def first_product_description_line(description: str) -> str:
+    """Keep the first product-description line and drop wrapped continuation details."""
+    text = str(description or "").replace("\r\n", "\n").replace("\r", "\n")
+    for line in text.split("\n"):
+        cleaned = " ".join(line.split()).strip()
+        if cleaned:
+            return cleaned
+    return " ".join(text.split()).strip()
+
+
+_TRIP_CHARGE_WORDS = {
+    "trip", "charge", "charges", "interior", "exterior", "emergency",
+    "standard", "including", "travel", "included", "and", "the", "for", "t", "m",
+}
+
+
+def _trip_charge_has_company_name(text: str) -> bool:
+    if "albertsons" in text:
+        return True
+    remainder = text.replace("trip charge", " ").replace("tripcharge", " ").replace("-", " ")
+    leftover = [word for word in remainder.split() if word and word not in _TRIP_CHARGE_WORDS]
+    return bool(leftover)
+
+
 def classify_corrigo_bucket(description: str) -> Literal["Labor", "Materials", "Misc", "Services"]:
     """
     Route an invoice line item to the exact Corrigo Invoicing bucket:
-    - Freight, Trip Charge-Interior, Trip Charge -> Misc
+    - Freight, shipping -> Misc
+    - Trip Charge with a company name -> Materials
+    - Trip Charge with no company name -> Misc
     - Maintenance Fee, Service Fee -> Services
-    - Labor Hours Interior Lighting, Labor -> Labor
-    - Everything else (parts/LEDs/extras) -> Materials
+    - Descriptions that contain Labor Hours -> Labor
+    - Everything else, including labor wording without hour -> Materials
     """
-    text = (description or "").strip().lower()
-    if any(k in text for k in ("freight", "trip charge", "travel charge", "shipping")):
+    text = _normalized_description(description)
+    if any(k in text for k in ("freight", "shipping")):
+        return "Misc"
+    if "trip charge" in text or "tripcharge" in text:
+        return "Materials" if _trip_charge_has_company_name(text) else "Misc"
+    if "travel charge" in text:
         return "Misc"
     if any(k in text for k in ("maintenance fee", "service fee", "admin fee")):
         return "Services"
-    if "labor" in text:
+    if "labor hour" in text:
         return "Labor"
     return "Materials"
+
+
+def classify_tjx_bucket(description: str) -> Literal["Labor", "Material", "Travel", "Freight", "Other"]:
+    """
+    Route a TJX / ServiceChannel line item:
+    - Freight or shipping -> Freight
+    - Trip Charge or Travel Charge -> Travel
+    - Maintenance Fee or similar service fee -> Other
+    - Descriptions that contain Labor Hours -> Labor
+    - Everything else, including labor wording without hour -> Material
+    """
+    text = _normalized_description(description)
+    if any(k in text for k in ("freight", "shipping")):
+        return "Freight"
+    if "trip charge" in text or "tripcharge" in text or "travel charge" in text:
+        return "Travel"
+    if any(k in text for k in ("maintenance fee", "service fee", "admin fee")):
+        return "Other"
+    if "labor hour" in text:
+        return "Labor"
+    return "Material"
+
+
+def _line_item_tuple(description: str, quantity: float, rate: float, amount: float, confidence: float, bbox: Optional[BoundingBox]):
+    return (description, quantity, rate, amount, confidence, bbox)
+
+
+def rebucket_extracted_invoice(extracted: ExtractedInvoiceData) -> ExtractedInvoiceData:
+    """Re-route invoice line items with the current Labor, trip charge, and fee rules."""
+    rows: list[tuple[str, float, float, float, float, Optional[BoundingBox]]] = []
+    for item in extracted.labor_entries:
+        rows.append(_line_item_tuple(item.description, item.hours, item.rate, item.amount, item.confidence, item.bbox))
+    for item in extracted.material_entries:
+        rows.append(_line_item_tuple(item.description, item.quantity, item.rate, item.amount, item.confidence, item.bbox))
+    for item in extracted.misc_entries:
+        rows.append(_line_item_tuple(item.description, item.quantity, item.rate, item.amount, item.confidence, item.bbox))
+    for item in extracted.services_entries:
+        rows.append(_line_item_tuple(item.description, item.quantity, item.rate, item.amount, item.confidence, item.bbox))
+
+    labor_entries: list[LaborEntry] = []
+    material_entries: list[MaterialEntry] = []
+    misc_entries: list[CorrigoLineItem] = []
+    services_entries: list[CorrigoLineItem] = []
+    for description, quantity, rate, amount, confidence, bbox in rows:
+        bucket = classify_corrigo_bucket(description)
+        display_description = first_product_description_line(description)
+        if bucket == "Labor":
+            labor_entries.append(
+                LaborEntry(description=display_description, hours=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+        elif bucket == "Misc":
+            misc_entries.append(
+                CorrigoLineItem(bucket="Misc", description=display_description, quantity=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+        elif bucket == "Services":
+            services_entries.append(
+                CorrigoLineItem(bucket="Services", description=display_description, quantity=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+        else:
+            material_entries.append(
+                MaterialEntry(description=display_description, quantity=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+
+    extracted.labor_entries = labor_entries
+    extracted.material_entries = material_entries
+    extracted.misc_entries = misc_entries
+    extracted.services_entries = services_entries
+    extracted.labor_total.value = round(sum(item.amount for item in labor_entries), 2)
+    extracted.materials_total.value = round(sum(item.amount for item in material_entries), 2)
+    extracted.misc_total.value = round(sum(item.amount for item in misc_entries), 2)
+    extracted.services_total.value = round(sum(item.amount for item in services_entries), 2)
+    return extracted
+
+
+def rebucket_tjx_invoice(extracted: ExtractedInvoiceData) -> ExtractedInvoiceData:
+    """Re-route invoice line items with the TJX / ServiceChannel bucket rules."""
+    rows: list[tuple[str, float, float, float, float, Optional[BoundingBox]]] = []
+    for item in extracted.labor_entries:
+        rows.append(_line_item_tuple(item.description, item.hours, item.rate, item.amount, item.confidence, item.bbox))
+    for item in extracted.material_entries:
+        rows.append(_line_item_tuple(item.description, item.quantity, item.rate, item.amount, item.confidence, item.bbox))
+    for item in extracted.misc_entries:
+        rows.append(_line_item_tuple(item.description, item.quantity, item.rate, item.amount, item.confidence, item.bbox))
+    for item in extracted.services_entries:
+        rows.append(_line_item_tuple(item.description, item.quantity, item.rate, item.amount, item.confidence, item.bbox))
+
+    labor_entries: list[LaborEntry] = []
+    material_entries: list[MaterialEntry] = []
+    misc_entries: list[CorrigoLineItem] = []
+    services_entries: list[CorrigoLineItem] = []
+    for description, quantity, rate, amount, confidence, bbox in rows:
+        bucket = classify_tjx_bucket(description)
+        display_description = first_product_description_line(description)
+        if bucket == "Labor":
+            labor_entries.append(
+                LaborEntry(description=display_description, hours=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+        elif bucket in ("Travel", "Freight"):
+            misc_entries.append(
+                CorrigoLineItem(bucket=bucket, description=display_description, quantity=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+        elif bucket == "Other":
+            services_entries.append(
+                CorrigoLineItem(bucket="Other", description=display_description, quantity=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+        else:
+            material_entries.append(
+                MaterialEntry(description=display_description, quantity=quantity, rate=rate, amount=amount, confidence=confidence, bbox=bbox)
+            )
+
+    extracted.labor_entries = labor_entries
+    extracted.material_entries = material_entries
+    extracted.misc_entries = misc_entries
+    extracted.services_entries = services_entries
+    extracted.labor_total.value = round(sum(item.amount for item in labor_entries), 2)
+    extracted.materials_total.value = round(sum(item.amount for item in material_entries), 2)
+    extracted.misc_total.value = round(sum(item.amount for item in misc_entries), 2)
+    extracted.services_total.value = round(sum(item.amount for item in services_entries), 2)
+    return extracted
 
 
 def _normalize_pdf_text(text: str) -> str:
@@ -92,6 +245,18 @@ def filename_contains_wo(filename: str) -> bool:
     """Detect whether the PDF filename contains 'WO' (case-insensitive)."""
     stem = Path(filename).stem
     return bool(re.search(r"(^|[^a-zA-Z0-9])wo([^a-zA-Z0-9]|$)|wo", stem, re.IGNORECASE))
+
+
+def is_work_order_sheet(pdf_path: Path) -> bool:
+    """A work order sheet is not the vendor invoice, even when the file name says otherwise."""
+    if not pdf_path.exists():
+        return False
+    with fitz.open(pdf_path) as doc:
+        text = "\n".join(page.get_text("text") for page in doc)
+    head = text[:1600]
+    if re.search(r"INVOICE NUMBER", head, re.IGNORECASE) or re.search(r"Invoice Total", text, re.IGNORECASE):
+        return False
+    return "Work Order" in head
 
 
 def find_pdf_in_alb_folder(
@@ -537,7 +702,7 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
                 and money_re.match(lines[-2])
                 and money_re.match(lines[-1])
             ):
-                desc = " ".join(lines[:-3]).strip()
+                desc = "\n".join(lines[:-3]).strip()
                 qty = float(lines[-3])
                 rate = _norm_money(lines[-2]) or 0.0
                 amt = _norm_money(lines[-1]) or 0.0
@@ -558,7 +723,7 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
                     and money_re.match(n_lines[1])
                     and money_re.match(n_lines[2])
                 ):
-                    desc = " ".join(lines).strip()
+                    desc = "\n".join(lines).strip()
                     qty = float(n_lines[0])
                     rate = _norm_money(n_lines[1]) or 0.0
                     amt = _norm_money(n_lines[2]) or 0.0
@@ -705,34 +870,25 @@ def extract_invoice_from_pdf(pdf_path: Path, pdf_id: Optional[str] = None) -> Ex
         misc_entries: list[CorrigoLineItem] = []
         services_entries: list[CorrigoLineItem] = []
 
-        if raw_labor or raw_materials:
-            labor_entries = [
-                LaborEntry(description=d, hours=q, rate=r, amount=a, confidence=0.94, bbox=bb)
-                for d, q, r, a, bb in raw_labor
-            ]
-            material_entries = [
-                MaterialEntry(description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
-                for d, q, r, a, bb in raw_materials
-            ]
-        elif raw_unified:
-            for d, q, r, a, bb in raw_unified:
-                bucket = classify_corrigo_bucket(d)
-                if bucket == "Labor":
-                    labor_entries.append(
-                        LaborEntry(description=d, hours=q, rate=r, amount=a, confidence=0.94, bbox=bb)
-                    )
-                elif bucket == "Misc":
-                    misc_entries.append(
-                        CorrigoLineItem(bucket="Misc", description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
-                    )
-                elif bucket == "Services":
-                    services_entries.append(
-                        CorrigoLineItem(bucket="Services", description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
-                    )
-                else:
-                    material_entries.append(
-                        MaterialEntry(description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
-                    )
+        source_rows = (raw_labor + raw_materials) if (raw_labor or raw_materials) else raw_unified
+        for d, q, r, a, bb in source_rows:
+            bucket = classify_corrigo_bucket(d)
+            if bucket == "Labor":
+                labor_entries.append(
+                    LaborEntry(description=d, hours=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                )
+            elif bucket == "Misc":
+                misc_entries.append(
+                    CorrigoLineItem(bucket="Misc", description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                )
+            elif bucket == "Services":
+                services_entries.append(
+                    CorrigoLineItem(bucket="Services", description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                )
+            else:
+                material_entries.append(
+                    MaterialEntry(description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                )
 
         labor_sum = round(sum(e.amount for e in labor_entries), 2)
         if labor_entries:
@@ -901,7 +1057,7 @@ def extract_invoice_from_pdf(pdf_path: Path, pdf_id: Optional[str] = None) -> Ex
         if not tax_found:
             warnings.append("Tax line missing on PDF — requires confirmation (absent or 0.00).")
 
-        return ExtractedInvoiceData(
+        return rebucket_extracted_invoice(ExtractedInvoiceData(
             pdf_id=resolved_id,
             pdf_filename=pdf_path.name,
             pdf_path=str(pdf_path),
@@ -932,7 +1088,7 @@ def extract_invoice_from_pdf(pdf_path: Path, pdf_id: Optional[str] = None) -> Ex
             invoice_total=total_field,
             tax_explicit_zero_or_absent=tax_found,
             extraction_warnings=warnings,
-        )
+        ))
 
 
 def render_pdf_page_png(pdf_path: Path, page_num: int = 1, zoom: float = 2.0) -> bytes:
