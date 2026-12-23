@@ -174,6 +174,11 @@ export default function App() {
     setUploadNotices([]);
     setLookupLoading(true);
     setLookupWarnings([]);
+    setExtracted(null);
+    setExcelRecord(null);
+    setValidation(null);
+    setShowPdf(false);
+    setSubmitResultMessage("");
     try {
       const data = await fetchJson(`/api/lookup-invoice?invoice_number=${encodeURIComponent(cleaned)}`);
       applyLookupResponse(data);
@@ -415,7 +420,7 @@ export default function App() {
             project={project}
           />
 
-          {extracted && (
+          {extracted && !lookupLoading && (
             <section className={`split-grid ${showPdf ? "" : "pdf-hidden"}`}>
               {showPdf && (
                 <PdfViewerPane
@@ -455,7 +460,7 @@ export default function App() {
               </div>
             </section>
           )}
-          {extracted && <div className="save-status" role="status">{saveState}</div>}
+          {extracted && !lookupLoading && <div className="save-status" role="status">{saveState}</div>}
         </main>
       ) : (
         <ExcelTrackerTab
