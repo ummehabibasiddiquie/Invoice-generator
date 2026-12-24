@@ -22,14 +22,93 @@ def _normalized_description(description: str) -> str:
     return " ".join((description or "").strip().lower().split())
 
 
-def first_product_description_line(description: str) -> str:
-    """Keep the first product-description line and drop wrapped continuation details."""
+_QTY_LINE_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_MONEY_LINE_RE = re.compile(r"^\$?[\d,]+\.\d{2}$")
+
+
+def _clean_description_line(line: str) -> str:
+    return " ".join(str(line or "").split()).strip()
+
+
+def display_product_description(description: str) -> str:
+    """Join the kept product-description lines into one display value."""
     text = str(description or "").replace("\r\n", "\n").replace("\r", "\n")
-    for line in text.split("\n"):
-        cleaned = " ".join(line.split()).strip()
-        if cleaned:
-            return cleaned
-    return " ".join(text.split()).strip()
+    kept = [_clean_description_line(line) for line in text.split("\n")]
+    return " ".join(line for line in kept if line)
+
+
+def first_product_description_line(description: str) -> str:
+    """Keep the product name prepared for display."""
+    return display_product_description(description)
+
+
+def _span_is_bold(span: dict) -> bool:
+    font = str(span.get("font") or "")
+    return bool(span.get("flags", 0) & 16) or "bold" in font.lower()
+
+
+def _line_plain_text(line: dict) -> str:
+    return _normalize_pdf_text("".join(span.get("text", "") for span in line.get("spans", [])))
+
+
+def _line_bold_text(line: dict) -> str:
+    parts = []
+    for span in line.get("spans", []):
+        text = _normalize_pdf_text(span.get("text", ""))
+        if text and _span_is_bold(span):
+            parts.append(text)
+    return _clean_description_line(" ".join(parts))
+
+
+def bold_product_description(doc: fitz.Document, description: str, bbox: Optional[BoundingBox]) -> str:
+    """Keep bold product words, including wrapped bold lines, and drop normal continuation text."""
+    fallback = display_product_description(description)
+    if bbox is None or bbox.page < 1 or bbox.page > len(doc):
+        return fallback
+
+    page = doc[bbox.page - 1]
+    first_line = _clean_description_line(str(description or "").splitlines()[0] if str(description or "").strip() else "")
+    needle = first_line[:28].casefold()
+    page_lines: list[tuple[float, float, float, dict, str]] = []
+    for block in page.get_text("dict").get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            plain = _line_plain_text(line)
+            if not plain:
+                continue
+            lx0, ly0, _lx1, ly1 = line.get("bbox", (0, 0, 0, 0))
+            page_lines.append((ly0, lx0, ly1, line, plain))
+    page_lines.sort(key=lambda item: (item[0], item[1]))
+
+    start_idx = None
+    for idx, (ly0, lx0, _ly1, _line, plain) in enumerate(page_lines):
+        if lx0 > 280:
+            continue
+        if abs(ly0 - bbox.y0) > 8:
+            continue
+        if needle and needle not in plain.casefold() and plain.casefold() not in needle:
+            continue
+        start_idx = idx
+        break
+    if start_idx is None:
+        return fallback
+
+    kept: list[str] = []
+    prev_y1 = None
+    start_x = page_lines[start_idx][1]
+    for ly0, lx0, ly1, line, plain in page_lines[start_idx:]:
+        if lx0 > 280 or abs(lx0 - start_x) > 24:
+            continue
+        if _QTY_LINE_RE.match(plain) or _MONEY_LINE_RE.match(plain):
+            continue
+        if prev_y1 is not None and ly0 - prev_y1 > 6:
+            break
+        bold_text = _line_bold_text(line)
+        if bold_text:
+            kept.append(bold_text)
+        prev_y1 = ly1
+    return _clean_description_line(" ".join(kept)) or fallback
 
 
 _TRIP_CHARGE_WORDS = {
@@ -873,21 +952,22 @@ def extract_invoice_from_pdf(pdf_path: Path, pdf_id: Optional[str] = None) -> Ex
         source_rows = (raw_labor + raw_materials) if (raw_labor or raw_materials) else raw_unified
         for d, q, r, a, bb in source_rows:
             bucket = classify_corrigo_bucket(d)
+            display_description = bold_product_description(doc, d, bb)
             if bucket == "Labor":
                 labor_entries.append(
-                    LaborEntry(description=d, hours=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                    LaborEntry(description=display_description, hours=q, rate=r, amount=a, confidence=0.94, bbox=bb)
                 )
             elif bucket == "Misc":
                 misc_entries.append(
-                    CorrigoLineItem(bucket="Misc", description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                    CorrigoLineItem(bucket="Misc", description=display_description, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
                 )
             elif bucket == "Services":
                 services_entries.append(
-                    CorrigoLineItem(bucket="Services", description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                    CorrigoLineItem(bucket="Services", description=display_description, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
                 )
             else:
                 material_entries.append(
-                    MaterialEntry(description=d, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
+                    MaterialEntry(description=display_description, quantity=q, rate=r, amount=a, confidence=0.94, bbox=bb)
                 )
 
         labor_sum = round(sum(e.amount for e in labor_entries), 2)

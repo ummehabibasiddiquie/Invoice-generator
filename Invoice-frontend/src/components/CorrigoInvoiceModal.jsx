@@ -278,7 +278,7 @@ export default function CorrigoInvoiceModal({
                   <span>REPAIR CODE</span>
                   <input
                     type="text"
-                    value=""
+                    value={excelRecord?.repair_category || ""}
                     readOnly
                     aria-readonly="true"
                   />

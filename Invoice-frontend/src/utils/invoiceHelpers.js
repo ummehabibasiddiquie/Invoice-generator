@@ -88,12 +88,12 @@ export async function fetchJson(url, options = {}) {
 }
 
 export function firstProductDescriptionLine(description) {
-  const text = String(description ?? "").replace(/\r\n?/g, "\n");
-  for (const line of text.split("\n")) {
-    const cleaned = line.replace(/\s+/g, " ").trim();
-    if (cleaned) return cleaned;
-  }
-  return text.replace(/\s+/g, " ").trim();
+  return String(description ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function getUnifiedRows(extracted) {
