@@ -13,13 +13,7 @@ const EMPTY_INVOICE = {
   repairTitle: "REPAIR / 10 BUSINESS DAYS",
   repairNote: "",
   completionNotes: "",
-  labor: {
-    skillLevel: "Technician",
-    type: "Regular",
-    techs: "1",
-    hourlyRate: "",
-    hours: "",
-  },
+  labor: [],
   travel: [],
   material: [],
   other: [],
@@ -82,21 +76,18 @@ function splitTravelAndFreight(extracted) {
 }
 
 function mapExtractedInvoice(extracted) {
-  const laborEntries = extracted?.labor_entries || [];
-  const laborHours = laborEntries.reduce((sum, item) => sum + Number(item.hours || 0), 0);
-  const laborRate = laborEntries.find((item) => Number(item.rate || 0) > 0)?.rate ?? laborEntries[0]?.rate ?? "";
   const { travel, freight } = splitTravelAndFreight(extracted);
   return {
     repairTitle: "REPAIR / 10 BUSINESS DAYS",
     repairNote: "",
     completionNotes: completionNotes(extracted),
-    labor: {
+    labor: (extracted?.labor_entries || []).map((item) => ({
       skillLevel: "Technician",
       type: "Regular",
       techs: "1",
-      hourlyRate: laborRate,
-      hours: laborEntries.length ? Number(laborHours).toFixed(2) : "",
-    },
+      hourlyRate: item.rate ?? "",
+      hours: item.hours ?? "",
+    })),
     travel,
     material: (extracted?.material_entries || []).map((item) => ({
       description: item.description || "",
@@ -122,6 +113,10 @@ function laborAmount(labor) {
   const hours = toNumber(labor?.hours);
   if (rate == null || hours == null) return 0;
   return Math.round(techs * rate * hours * 100) / 100;
+}
+
+function laborRowsAmount(rows) {
+  return (rows || []).reduce((sum, row) => sum + laborAmount(row), 0);
 }
 
 function WarnMark() {
@@ -186,9 +181,10 @@ function SummaryTab({ invoice, totals }) {
   );
 }
 
-function LaborTab({ labor, amount }) {
-  const techsMissing = !String(labor.techs || "").trim();
-  const hoursMissing = !String(labor.hours || "").trim();
+function LaborTab({ rows, amount }) {
+  const laborRows = rows.length
+    ? rows
+    : [{ skillLevel: "Technician", type: "Regular", techs: "1", hourlyRate: "", hours: "" }];
   return (
     <div className="sc-labor">
       <div className="sc-checkin">
@@ -205,25 +201,31 @@ function LaborTab({ labor, amount }) {
         <span>Amount</span>
         <span />
       </div>
-      <div className="sc-labor-row">
-        <span className="sc-row-num">1</span>
-        <input type="text" value={labor.skillLevel} readOnly aria-readonly="true" />
-        <input type="text" value={labor.type} readOnly aria-readonly="true" />
-        <div className={`sc-input-wrap ${techsMissing ? "needs-value" : ""}`}>
-          <input type="text" value={labor.techs} readOnly aria-readonly="true" />
-          {techsMissing ? <WarnMark /> : null}
-        </div>
-        <div className="sc-rate-wrap">
-          <input type="text" value={formatAmount(labor.hourlyRate)} readOnly aria-readonly="true" />
-          <em>agreed rate</em>
-        </div>
-        <div className={`sc-input-wrap ${hoursMissing ? "needs-value" : ""}`}>
-          <input type="text" value={labor.hours} readOnly aria-readonly="true" />
-          {hoursMissing ? <WarnMark /> : null}
-        </div>
-        <input className="sc-amount-input" type="text" value={formatAmount(amount)} readOnly aria-readonly="true" />
-        <span className="sc-remove">Remove</span>
-      </div>
+      {laborRows.map((labor, index) => {
+        const techsMissing = !String(labor.techs || "").trim();
+        const hoursMissing = !String(labor.hours || "").trim();
+        return (
+          <div key={`labor-${index}`} className="sc-labor-row">
+            <span className="sc-row-num">{index + 1}</span>
+            <input type="text" value={labor.skillLevel} readOnly aria-readonly="true" />
+            <input type="text" value={labor.type} readOnly aria-readonly="true" />
+            <div className={`sc-input-wrap ${techsMissing ? "needs-value" : ""}`}>
+              <input type="text" value={labor.techs} readOnly aria-readonly="true" />
+              {techsMissing ? <WarnMark /> : null}
+            </div>
+            <div className="sc-rate-wrap">
+              <input type="text" value={formatAmount(labor.hourlyRate)} readOnly aria-readonly="true" />
+              <em>agreed rate</em>
+            </div>
+            <div className={`sc-input-wrap ${hoursMissing ? "needs-value" : ""}`}>
+              <input type="text" value={formatAmount(labor.hours)} readOnly aria-readonly="true" />
+              {hoursMissing ? <WarnMark /> : null}
+            </div>
+            <input className="sc-amount-input" type="text" value={formatAmount(laborAmount(labor))} readOnly aria-readonly="true" />
+            <span className="sc-remove">Remove</span>
+          </div>
+        );
+      })}
       <div className="sc-labor-row sc-labor-required">
         <span />
         <input type="text" value="Skill Level Required" readOnly aria-readonly="true" />
@@ -376,7 +378,7 @@ export default function TjxInvoiceModal({ extracted }) {
   );
 
   const totals = useMemo(() => {
-    const labor = laborAmount(invoice.labor);
+    const labor = laborRowsAmount(invoice.labor);
     const travel = invoice.travel.reduce((sum, row) => sum + amountOf(row.unitPrice, row.qty), 0);
     const material = invoice.material.reduce((sum, row) => sum + amountOf(row.unitPrice, row.qty), 0);
     const other = invoice.other.reduce((sum, row) => sum + (toNumber(row.amount) || 0), 0);
@@ -417,7 +419,7 @@ export default function TjxInvoiceModal({ extracted }) {
 
       <div className="sc-tab-panel" role="tabpanel">
         {activeTab === "summary" && <SummaryTab invoice={invoice} totals={totals} />}
-        {activeTab === "labor" && <LaborTab labor={invoice.labor} amount={totals.labor} />}
+        {activeTab === "labor" && <LaborTab rows={invoice.labor} amount={totals.labor} />}
         {activeTab === "travel" && <TravelTab rows={invoice.travel} amount={totals.travel} />}
         {activeTab === "material" && <MaterialTab rows={invoice.material} amount={totals.material} />}
         {activeTab === "other" && <OtherTab rows={invoice.other} amount={totals.other} />}
