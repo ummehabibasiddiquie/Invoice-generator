@@ -16,8 +16,6 @@ export default function TopBar({
   project = "corrigo",
   onSwitchProject,
 }) {
-  const showMenu = project !== "tjx";
-
   return (
     <aside className="app-side">
       <p className="app-side-kicker">Invoice Checker</p>
@@ -36,20 +34,18 @@ export default function TopBar({
           </button>
         ))}
       </div>
-      {showMenu && (
-        <nav className="app-nav" aria-label="Main">
-          {NAV.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={activeTab === item.id ? "active" : ""}
-              onClick={() => onSwitchTab(item.id)}
-            >
-              {item.id === "tracker" ? `${item.label} (${invoiceCount})` : item.label}
-            </button>
-          ))}
-        </nav>
-      )}
+      <nav className="app-nav" aria-label="Main">
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={activeTab === item.id ? "active" : ""}
+            onClick={() => onSwitchTab(item.id)}
+          >
+            {item.id === "tracker" ? `${item.label} (${invoiceCount})` : item.label}
+          </button>
+        ))}
+      </nav>
     </aside>
   );
 }

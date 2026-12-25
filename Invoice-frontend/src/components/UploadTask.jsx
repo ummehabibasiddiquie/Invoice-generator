@@ -8,7 +8,9 @@ export default function UploadTask({
   onUploadFinished,
   uploadNotices,
   uploadProgress,
+  project = "corrigo",
 }) {
+  const needsSpreadsheet = project !== "tjx";
   const [dragOver, setDragOver] = useState(false);
   const [selectedPdfFiles, setSelectedPdfFiles] = useState([]);
   const [selectedExcelFile, setSelectedExcelFile] = useState(null);
@@ -24,9 +26,13 @@ export default function UploadTask({
       const pdfFiles = droppedFiles.filter((file) => file.name.toLowerCase().endsWith(".pdf"));
       const excelFile = droppedFiles.find((file) => /\.(csv|xlsx)$/i.test(file.name));
       if (pdfFiles.length) setSelectedPdfFiles(pdfFiles);
-      if (excelFile) setSelectedExcelFile(excelFile);
+      if (needsSpreadsheet && excelFile) setSelectedExcelFile(excelFile);
       setFileSelectionWarning(
-        pdfFiles.length || excelFile ? "" : "Add the invoice PDFs and the spreadsheet."
+        pdfFiles.length || excelFile
+          ? ""
+          : needsSpreadsheet
+            ? "Add the invoice PDFs and the spreadsheet."
+            : "Invoice PDFs are not added."
       );
     }
   };
@@ -34,7 +40,7 @@ export default function UploadTask({
   const submitSelectedFiles = async () => {
     const hasPdfs = selectedPdfFiles.length > 0;
     const hasExcel = Boolean(selectedExcelFile);
-    if (!hasPdfs && !hasExcel) {
+    if (!hasPdfs && needsSpreadsheet && !hasExcel) {
       setFileSelectionWarning("Add the invoice PDFs and the spreadsheet.");
       return;
     }
@@ -42,7 +48,7 @@ export default function UploadTask({
       setFileSelectionWarning("Invoice PDFs are not added.");
       return;
     }
-    if (!hasExcel) {
+    if (needsSpreadsheet && !hasExcel) {
       setFileSelectionWarning("Spreadsheet is not added.");
       return;
     }
@@ -52,7 +58,7 @@ export default function UploadTask({
       const loadedCount = pdfResult?.loadedCount || 0;
       setSelectedPdfFiles([]);
       setFileSelectionWarning("");
-      if (loadedCount) {
+      if (loadedCount && needsSpreadsheet) {
         await onUploadExcel(selectedExcelFile);
       }
       setSelectedExcelFile(null);
@@ -102,25 +108,27 @@ export default function UploadTask({
                 : "Drop PDFs here or click to choose"}
             </span>
           </label>
-          <label className={`shell-file ${uploading ? "disabled" : ""}`}>
-            <input
-              type="file"
-              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              hidden
-              disabled={uploading}
-              onChange={(e) => {
-                if (e.target.files?.[0]) {
-                  setSelectedExcelFile(e.target.files[0]);
-                  setFileSelectionWarning("");
-                }
-                e.target.value = "";
-              }}
-            />
-            <strong>Spreadsheet</strong>
-            <span>
-              {selectedExcelFile ? selectedExcelFile.name : "CSV or Excel"}
-            </span>
-          </label>
+          {needsSpreadsheet && (
+            <label className={`shell-file ${uploading ? "disabled" : ""}`}>
+              <input
+                type="file"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                hidden
+                disabled={uploading}
+                onChange={(e) => {
+                  if (e.target.files?.[0]) {
+                    setSelectedExcelFile(e.target.files[0]);
+                    setFileSelectionWarning("");
+                  }
+                  e.target.value = "";
+                }}
+              />
+              <strong>Spreadsheet</strong>
+              <span>
+                {selectedExcelFile ? selectedExcelFile.name : "CSV or Excel"}
+              </span>
+            </label>
+          )}
         </div>
         <div className="shell-actions">
           <button

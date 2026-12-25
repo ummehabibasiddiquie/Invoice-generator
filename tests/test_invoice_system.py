@@ -34,6 +34,7 @@ from backend.main import (
 from backend.models import ConfirmationFlags, CorrigoContext, SOPStatus, ValidateAndPrepareRequest
 from backend.pdf_extractor import (
     classify_corrigo_bucket,
+    classify_tjx_bucket,
     extract_invoice_from_pdf,
     find_pdf_in_alb_folder,
     render_pdf_page_png,
@@ -257,6 +258,11 @@ class TestInvoiceAutomation(unittest.TestCase):
         self.assertEqual(classify_corrigo_bucket("ICN4P16-TLED-N - Albertsons T&M"), "Materials")
         self.assertEqual(classify_corrigo_bucket("13T8 LED/48-3500 IF DIM - Albertsons"), "Materials")
         self.assertEqual(classify_corrigo_bucket("Extra Wire Connectors & Mounting Clips"), "Materials")
+        self.assertEqual(classify_tjx_bucket("Labor Hours Interior Lighting"), "Labor")
+        self.assertEqual(classify_tjx_bucket("Trip Charge - AZ, CA, CO, NV, NM, TX, UT"), "Travel")
+        self.assertEqual(classify_tjx_bucket("Maintenance Fee"), "Other")
+        self.assertEqual(classify_tjx_bucket("STT3PC40L30KWDE1/CTC/HL/MW.V"), "Material")
+        self.assertEqual(classify_tjx_bucket("Freight"), "Freight")
 
         pdf_path, _ = find_pdf_in_alb_folder(ALB_PDF_DIR, "PO-100456")
         self.assertIsNotNone(pdf_path)

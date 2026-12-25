@@ -1,5 +1,32 @@
-import React from "react";
-import { money } from "../utils/invoiceHelpers";
+import React, { useMemo, useState } from "react";
+
+const TABS = [
+  { id: "summary", label: "SUMMARY" },
+  { id: "labor", label: "LABOR" },
+  { id: "travel", label: "TRAVEL" },
+  { id: "material", label: "MATERIAL" },
+  { id: "other", label: "OTHER" },
+  { id: "attachments", label: "ATTACHMENTS" },
+];
+
+const EMPTY_INVOICE = {
+  repairTitle: "REPAIR / 10 BUSINESS DAYS",
+  repairNote: "",
+  completionNotes: "",
+  labor: {
+    skillLevel: "Technician",
+    type: "Regular",
+    techs: "1",
+    hourlyRate: "",
+    hours: "",
+  },
+  travel: [],
+  material: [],
+  other: [],
+  freight: null,
+  tax: null,
+  attachments: [{ name: "T.pdf" }, { name: "WO.pdf" }, { name: "SR.pdf" }],
+};
 
 function fieldValue(extracted, key) {
   const field = extracted?.[key];
@@ -7,184 +34,396 @@ function fieldValue(extracted, key) {
   return field ?? "";
 }
 
+function toNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function amountOf(unitPrice, qty) {
+  const price = toNumber(unitPrice);
+  const quantity = toNumber(qty);
+  if (price == null || quantity == null) return 0;
+  return Math.round(price * quantity * 100) / 100;
+}
+
+function formatAmount(value, { blankZero = false } = {}) {
+  const number = toNumber(value);
+  if (number == null) return "";
+  if (blankZero && number === 0) return "";
+  return number.toFixed(2);
+}
+
 function completionNotes(extracted) {
   const separate = String(fieldValue(extracted, "completion_notes") || "").trim();
   if (separate) return separate;
-  const text = String(fieldValue(extracted, "work_description") || "");
-  const marker = /(?:^|\n)(?:Completion Notes?|REPAIR\s*\/\s*10 BUSINESS DAYS)\s*:?[ \t]*/i.exec(text);
-  if (marker) return text.slice(marker.index + marker[0].length).trim();
-  return text.trim();
+  return String(fieldValue(extracted, "work_description") || "").trim();
 }
 
-function splitSummary(extracted) {
+function splitTravelAndFreight(extracted) {
   const travel = [];
-  const freight = [];
+  let freight = 0;
+  let hasFreight = false;
   (extracted?.misc_entries || []).forEach((item) => {
     const text = String(item.description || "").toLowerCase();
     if (text.includes("freight") || text.includes("shipping") || item.bucket === "Freight") {
-      freight.push(item);
+      freight += Number(item.amount || 0);
+      hasFreight = true;
     } else {
-      travel.push(item);
+      travel.push({
+        description: item.description || "",
+        unit: "Each",
+        unitPrice: item.rate ?? "",
+        qty: item.quantity ?? 1,
+      });
     }
   });
-  return { travel, freight };
+  return { travel, freight: hasFreight ? freight : null };
 }
 
-function sumAmount(items) {
-  return (items || []).reduce((total, item) => total + Number(item.amount || 0), 0);
+function mapExtractedInvoice(extracted) {
+  const laborEntries = extracted?.labor_entries || [];
+  const laborHours = laborEntries.reduce((sum, item) => sum + Number(item.hours || 0), 0);
+  const laborRate = laborEntries.find((item) => Number(item.rate || 0) > 0)?.rate ?? laborEntries[0]?.rate ?? "";
+  const { travel, freight } = splitTravelAndFreight(extracted);
+  return {
+    repairTitle: "REPAIR / 10 BUSINESS DAYS",
+    repairNote: "",
+    completionNotes: completionNotes(extracted),
+    labor: {
+      skillLevel: "Technician",
+      type: "Regular",
+      techs: "1",
+      hourlyRate: laborRate,
+      hours: laborEntries.length ? Number(laborHours).toFixed(2) : "",
+    },
+    travel,
+    material: (extracted?.material_entries || []).map((item) => ({
+      description: item.description || "",
+      partNumber: "",
+      unit: "Each",
+      unitPrice: item.rate ?? "",
+      qty: item.quantity ?? "",
+    })),
+    other: (extracted?.services_entries || []).map((item) => ({
+      description: item.description || "",
+      type: "Discount",
+      amount: item.amount ?? "",
+    })),
+    freight,
+    tax: fieldValue(extracted, "tax"),
+    attachments: [{ name: "T.pdf" }, { name: "WO.pdf" }, { name: "SR.pdf" }],
+  };
 }
 
-function sumHours(items) {
-  return (items || []).reduce((total, item) => total + Number(item.hours || 0), 0);
+function laborAmount(labor) {
+  const techs = toNumber(labor?.techs) || 1;
+  const rate = toNumber(labor?.hourlyRate);
+  const hours = toNumber(labor?.hours);
+  if (rate == null || hours == null) return 0;
+  return Math.round(techs * rate * hours * 100) / 100;
 }
 
-export default function TjxInvoiceModal({ extracted, excelRecord, poSearch }) {
-  const invoiceNumber = excelRecord?.invoice_number || fieldValue(extracted, "invoice_number") || "—";
-  const poNumber = excelRecord?.po_number || fieldValue(extracted, "po_number") || poSearch.trim() || "—";
-  const { travel, freight } = splitSummary(extracted);
-  const laborHours = sumHours(extracted?.labor_entries);
-  const materialRows = extracted?.material_entries || [];
-  const otherRows = extracted?.services_entries || [];
-  const notes = completionNotes(extracted);
-  const subtotal = fieldValue(extracted, "subtotal");
-  const tax = fieldValue(extracted, "tax");
-  const invoiceTotal = fieldValue(extracted, "invoice_total");
+function WarnMark() {
+  return <span className="sc-warn" aria-hidden="true">!</span>;
+}
+
+function AmountBox({ label, value }) {
+  return (
+    <div className="sc-amount-box">
+      <span>{label}</span>
+      <strong>{formatAmount(value)}</strong>
+    </div>
+  );
+}
+
+function TotalBar({ total }) {
+  return (
+    <div className="sc-total-bar">
+      <span>USD</span>
+      <strong>Total {formatAmount(total)}</strong>
+    </div>
+  );
+}
+
+function SummaryTab({ invoice, totals }) {
+  return (
+    <div className="sc-summary">
+      <div className="sc-summary-left">
+        <h3>{invoice.repairTitle}</h3>
+        {invoice.repairNote ? <p className="sc-repair-note">{invoice.repairNote}</p> : null}
+        <textarea value={invoice.completionNotes} readOnly aria-readonly="true" rows={8} />
+      </div>
+      <div className="sc-summary-right">
+        <div className="sc-summary-head">
+          <span />
+          <span>Amount</span>
+        </div>
+        {[
+          ["1", "Labor", totals.labor, true],
+          ["2", "Travel", totals.travel, false],
+          ["3", "Material", totals.material, false],
+          ["4", "Freight", totals.freight, true],
+          ["5", "Other", totals.other, false],
+        ].map(([num, label, value, blankZero]) => (
+          <label key={label} className="sc-summary-row">
+            <span>
+              {num} {label}
+            </span>
+            <input type="text" value={formatAmount(value, { blankZero })} readOnly aria-readonly="true" />
+          </label>
+        ))}
+        <label className="sc-summary-row sc-subtotal-row">
+          <span>Sub Total</span>
+          <input type="text" value={formatAmount(totals.subtotal)} readOnly aria-readonly="true" />
+        </label>
+        <label className="sc-summary-row">
+          <span>Tax</span>
+          <input type="text" value={formatAmount(invoice.tax)} readOnly aria-readonly="true" />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function LaborTab({ labor, amount }) {
+  const techsMissing = !String(labor.techs || "").trim();
+  const hoursMissing = !String(labor.hours || "").trim();
+  return (
+    <div className="sc-labor">
+      <div className="sc-checkin">
+        <strong>Check-In</strong>
+        <span>No Check-in Information</span>
+      </div>
+      <div className="sc-labor-head">
+        <span />
+        <span />
+        <span />
+        <span># of Techs</span>
+        <span>Hourly Rate</span>
+        <span>Hours</span>
+        <span>Amount</span>
+        <span />
+      </div>
+      <div className="sc-labor-row">
+        <span className="sc-row-num">1</span>
+        <input type="text" value={labor.skillLevel} readOnly aria-readonly="true" />
+        <input type="text" value={labor.type} readOnly aria-readonly="true" />
+        <div className={`sc-input-wrap ${techsMissing ? "needs-value" : ""}`}>
+          <input type="text" value={labor.techs} readOnly aria-readonly="true" />
+          {techsMissing ? <WarnMark /> : null}
+        </div>
+        <div className="sc-rate-wrap">
+          <input type="text" value={formatAmount(labor.hourlyRate)} readOnly aria-readonly="true" />
+          <em>agreed rate</em>
+        </div>
+        <div className={`sc-input-wrap ${hoursMissing ? "needs-value" : ""}`}>
+          <input type="text" value={labor.hours} readOnly aria-readonly="true" />
+          {hoursMissing ? <WarnMark /> : null}
+        </div>
+        <input className="sc-amount-input" type="text" value={formatAmount(amount)} readOnly aria-readonly="true" />
+        <span className="sc-remove">Remove</span>
+      </div>
+      <div className="sc-labor-row sc-labor-required">
+        <span />
+        <input type="text" value="Skill Level Required" readOnly aria-readonly="true" />
+        <input type="text" value="Type Required" readOnly aria-readonly="true" />
+        <input type="text" value="" readOnly aria-readonly="true" />
+        <input type="text" value="" readOnly aria-readonly="true" />
+        <input type="text" value="" readOnly aria-readonly="true" />
+        <input className="sc-amount-input" type="text" value="0.00" readOnly aria-readonly="true" />
+        <span />
+      </div>
+      <AmountBox label="Labor Amount" value={amount} />
+    </div>
+  );
+}
+
+function TravelTab({ rows, amount }) {
+  return (
+    <div className="sc-travel">
+      <div className="sc-line-head sc-travel-grid">
+        <span />
+        <span />
+        <span>Unit</span>
+        <span>Unit Price</span>
+        <span>Qty</span>
+        <span>Amount</span>
+        <span />
+      </div>
+      {rows.map((row, index) => (
+        <div key={`travel-${index}`} className="sc-line-row sc-travel-grid">
+          <span className="sc-row-num">{index + 1}</span>
+          <input type="text" value={row.description} readOnly aria-readonly="true" />
+          <input type="text" value={row.unit || "Each"} readOnly aria-readonly="true" />
+          <input type="text" value={formatAmount(row.unitPrice)} readOnly aria-readonly="true" />
+          <input type="text" value={formatAmount(row.qty)} readOnly aria-readonly="true" />
+          <input className="sc-amount-input" type="text" value={formatAmount(row.amount ?? amountOf(row.unitPrice, row.qty))} readOnly aria-readonly="true" />
+          <span className="sc-remove">Remove</span>
+        </div>
+      ))}
+      <div className="sc-line-row sc-travel-grid">
+        <span />
+        <input type="text" placeholder="Description Required" value="" readOnly aria-readonly="true" />
+        <input type="text" value="Each" readOnly aria-readonly="true" />
+        <input type="text" value="" readOnly aria-readonly="true" />
+        <input type="text" value="" readOnly aria-readonly="true" />
+        <input className="sc-amount-input" type="text" value="0.00" readOnly aria-readonly="true" />
+        <span />
+      </div>
+      <AmountBox label="Travel Amount" value={amount} />
+    </div>
+  );
+}
+
+function MaterialTab({ rows, amount }) {
+  return (
+    <div className="sc-material">
+      <div className="sc-line-head sc-material-grid">
+        <span />
+        <span />
+        <span>Part #</span>
+        <span>Unit</span>
+        <span>Unit Price</span>
+        <span>Qty</span>
+        <span>Amount</span>
+        <span />
+      </div>
+      {rows.map((row, index) => (
+        <div key={`material-${index}`} className="sc-line-row sc-material-grid">
+          <span className="sc-row-num">{index + 1}</span>
+          <input type="text" value={row.description} readOnly aria-readonly="true" />
+          <input type="text" value={row.partNumber || ""} readOnly aria-readonly="true" />
+          <input type="text" value={row.unit || "Each"} readOnly aria-readonly="true" />
+          <input type="text" value={formatAmount(row.unitPrice)} readOnly aria-readonly="true" />
+          <input type="text" value={formatAmount(row.qty)} readOnly aria-readonly="true" />
+          <input className="sc-amount-input" type="text" value={formatAmount(row.amount ?? amountOf(row.unitPrice, row.qty))} readOnly aria-readonly="true" />
+          <span className="sc-remove">Remove</span>
+        </div>
+      ))}
+      <div className="sc-line-row sc-material-grid">
+        <span />
+        <div className="sc-input-wrap needs-value">
+          <input type="text" placeholder="Description Required" value="" readOnly aria-readonly="true" />
+          <WarnMark />
+        </div>
+        <input type="text" value="" readOnly aria-readonly="true" />
+        <input type="text" value="Each" readOnly aria-readonly="true" />
+        <div className="sc-input-wrap needs-value">
+          <input type="text" value="" readOnly aria-readonly="true" />
+          <WarnMark />
+        </div>
+        <div className="sc-input-wrap needs-value">
+          <input type="text" value="" readOnly aria-readonly="true" />
+          <WarnMark />
+        </div>
+        <input className="sc-amount-input" type="text" value="0.00" readOnly aria-readonly="true" />
+        <span />
+      </div>
+      <AmountBox label="Material Amount" value={amount} />
+    </div>
+  );
+}
+
+function OtherTab({ rows, amount }) {
+  const displayRows = rows.length ? rows : [{ description: "", type: "Discount", amount: "" }];
+  return (
+    <div className="sc-other">
+      <div className="sc-line-head sc-other-grid">
+        <span />
+        <span>Description</span>
+        <span />
+        <span>Amount</span>
+      </div>
+      {displayRows.map((row, index) => (
+        <div key={`other-${index}`} className="sc-line-row sc-other-grid">
+          <span />
+          <input
+            type="text"
+            placeholder="Comments (100 char max)"
+            value={row.description || ""}
+            readOnly
+            aria-readonly="true"
+          />
+          <input type="text" value={row.type || "Discount"} readOnly aria-readonly="true" />
+          <input type="text" value={formatAmount(row.amount)} readOnly aria-readonly="true" />
+        </div>
+      ))}
+      <button type="button" className="sc-add-charge">+ Another Charge</button>
+      <AmountBox label="Other Amount" value={amount} />
+    </div>
+  );
+}
+
+function AttachmentsTab({ attachments }) {
+  return (
+    <div className="sc-attachments">
+      <p>{attachments.length} attachments</p>
+      <ol>
+        {attachments.map((file) => (
+          <li key={file.name}>{file.name}</li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+export default function TjxInvoiceModal({ extracted }) {
+  const [activeTab, setActiveTab] = useState("summary");
+  const invoice = useMemo(
+    () => (extracted ? mapExtractedInvoice(extracted) : EMPTY_INVOICE),
+    [extracted]
+  );
+
+  const totals = useMemo(() => {
+    const labor = laborAmount(invoice.labor);
+    const travel = invoice.travel.reduce((sum, row) => sum + amountOf(row.unitPrice, row.qty), 0);
+    const material = invoice.material.reduce((sum, row) => sum + amountOf(row.unitPrice, row.qty), 0);
+    const other = invoice.other.reduce((sum, row) => sum + (toNumber(row.amount) || 0), 0);
+    const freight = toNumber(invoice.freight) || 0;
+    const tax = toNumber(invoice.tax) || 0;
+    const subtotal = Math.round((labor + travel + material + freight + other) * 100) / 100;
+    return {
+      labor,
+      travel,
+      material,
+      other,
+      freight,
+      tax,
+      subtotal,
+      total: Math.round((subtotal + tax) * 100) / 100,
+    };
+  }, [invoice]);
+
+  const tabLabel = (tab) =>
+    tab.id === "attachments" ? `${invoice.attachments.length} ATTACHMENTS` : tab.label;
 
   return (
-    <div className="card tjx-modal-card">
-      <div className="tjx-modal-top">
-        <div>
-          <p className="page-kicker">ServiceChannel</p>
-          <h2>Invoice entry</h2>
-        </div>
+    <div className="card tjx-modal-card sc-invoice">
+      <div className="sc-tabs" role="tablist" aria-label="ServiceChannel invoice tabs">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={activeTab === tab.id ? "active" : ""}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tabLabel(tab)}
+          </button>
+        ))}
       </div>
 
-      <div className="excel-strip tjx-excel-strip">
-        <div><span>NAME</span><strong>{excelRecord?.customer_name || fieldValue(extracted, "customer_name") || "—"}</strong></div>
-        <div><span>SITE NAME</span><strong>{excelRecord?.site_name || fieldValue(extracted, "service_location") || "—"}</strong></div>
-        <div><span>JOB #</span><strong>{excelRecord?.work_order_number || fieldValue(extracted, "work_order_number") || "—"}</strong></div>
-        <div><span>PO #</span><strong>{poNumber}</strong></div>
-        <div><span>INVOICE #</span><strong>{invoiceNumber}</strong></div>
-        <div><span>AMOUNT</span><strong>{money(excelRecord?.invoice_amount ?? invoiceTotal)}</strong></div>
-        <div><span>INVOICE DATE</span><strong>{excelRecord?.invoice_date || fieldValue(extracted, "invoice_date") || "—"}</strong></div>
-        <div><span>REPAIR CATEGORY</span><strong>{excelRecord?.repair_category || "—"}</strong></div>
-        <div><span>SOLIS NOTES</span><strong>{excelRecord?.solis_notes || "—"}</strong></div>
-        <div><span>DIVISION</span><strong>{excelRecord?.division || "—"}</strong></div>
+      <div className="sc-tab-panel" role="tabpanel">
+        {activeTab === "summary" && <SummaryTab invoice={invoice} totals={totals} />}
+        {activeTab === "labor" && <LaborTab labor={invoice.labor} amount={totals.labor} />}
+        {activeTab === "travel" && <TravelTab rows={invoice.travel} amount={totals.travel} />}
+        {activeTab === "material" && <MaterialTab rows={invoice.material} amount={totals.material} />}
+        {activeTab === "other" && <OtherTab rows={invoice.other} amount={totals.other} />}
+        {activeTab === "attachments" && <AttachmentsTab attachments={invoice.attachments} />}
+        <TotalBar total={totals.total} />
       </div>
-
-      <section className="tjx-section">
-        <h3>Invoice Number</h3>
-        <input type="text" value={invoiceNumber === "—" ? "" : invoiceNumber} readOnly aria-readonly="true" />
-      </section>
-
-      <section className="tjx-section">
-        <h3>Completion Notes</h3>
-        <textarea value={notes} readOnly aria-readonly="true" rows={4} />
-      </section>
-
-      <section className="tjx-section">
-        <h3>Summary</h3>
-        <div className="tjx-summary-grid">
-          <label>
-            <span>Travel</span>
-            <input type="text" value={money(sumAmount(travel))} readOnly aria-readonly="true" />
-          </label>
-          <label>
-            <span>Freight</span>
-            <input type="text" value={money(sumAmount(freight))} readOnly aria-readonly="true" />
-          </label>
-          <label>
-            <span>Tax</span>
-            <input type="text" value={tax === "" || tax == null ? "" : money(tax)} readOnly aria-readonly="true" />
-          </label>
-          <label>
-            <span>Subtotal</span>
-            <input type="text" value={subtotal === "" || subtotal == null ? "" : money(subtotal)} readOnly aria-readonly="true" />
-          </label>
-          <label>
-            <span>Invoice Total</span>
-            <input type="text" value={invoiceTotal === "" || invoiceTotal == null ? "" : money(invoiceTotal)} readOnly aria-readonly="true" />
-          </label>
-        </div>
-      </section>
-
-      <section className="tjx-section">
-        <h3>Labor</h3>
-        <div className="tjx-labor-grid">
-          <label><span>Skill Level Required</span><input type="text" value="Technician" readOnly aria-readonly="true" /></label>
-          <label><span>Type Required</span><input type="text" value="Regular" readOnly aria-readonly="true" /></label>
-          <label><span>Techs</span><input type="text" value="1" readOnly aria-readonly="true" /></label>
-          <label><span>Hours</span><input type="text" value={laborHours.toFixed(2)} readOnly aria-readonly="true" /></label>
-        </div>
-        {(extracted?.labor_entries || []).length > 0 && (
-          <ul className="tjx-line-list">
-            {extracted.labor_entries.map((item, index) => (
-              <li key={`labor-${index}`}>
-                <span>{item.description}</span>
-                <strong>{Number(item.hours || 0).toFixed(2)} hrs</strong>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section className="tjx-section">
-        <h3>Material</h3>
-        <table className="corrigo-line-table">
-          <thead>
-            <tr>
-              <th>DESCRIPTION</th>
-              <th style={{ width: "110px" }}>QTY</th>
-              <th style={{ width: "115px" }}>RATE</th>
-              <th style={{ width: "115px" }}>TOTAL</th>
-            </tr>
-          </thead>
-          <tbody>
-            {materialRows.length === 0 ? (
-              <tr>
-                <td colSpan={4} className="muted-small" style={{ textAlign: "center", padding: "14px" }}>
-                  No material lines extracted from this PDF.
-                </td>
-              </tr>
-            ) : (
-              materialRows.map((item, index) => (
-                <tr key={`material-${index}`}>
-                  <td><input type="text" value={item.description ?? ""} readOnly aria-readonly="true" /></td>
-                  <td><input type="text" value={Number(item.quantity || 0).toFixed(2)} readOnly aria-readonly="true" /></td>
-                  <td><input type="text" value={money(item.rate ?? 0)} readOnly aria-readonly="true" /></td>
-                  <td><input type="text" value={money(item.amount ?? 0)} readOnly aria-readonly="true" /></td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </section>
-
-      <section className="tjx-section">
-        <h3>Other</h3>
-        {otherRows.length === 0 ? (
-          <p className="muted-small">No maintenance or other charges extracted from this PDF.</p>
-        ) : (
-          <ul className="tjx-line-list">
-            {otherRows.map((item, index) => (
-              <li key={`other-${index}`}>
-                <span>{item.description}</span>
-                <strong>{money(item.amount)}</strong>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section className="tjx-section">
-        <h3>Attachment</h3>
-        <p className="muted-small">Upload the supporting PDFs in this order: T.pdf, WO.pdf, SR.pdf.</p>
-        <ol className="tjx-attachments">
-          <li>T.pdf</li>
-          <li>WO.pdf</li>
-          <li>SR.pdf</li>
-        </ol>
-      </section>
     </div>
   );
 }

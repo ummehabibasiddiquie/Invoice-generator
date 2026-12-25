@@ -372,13 +372,7 @@ export default function App() {
       />
       <div className="app-main">
 
-      {project === "tjx" ? (
-        <main className="upload-view">
-          <p className="page-kicker">{PROJECTS.tjx.label}</p>
-          <h2 className="page-title">Invoice - TJX</h2>
-          <p className="page-lead">TJX does not have a menu yet.</p>
-        </main>
-      ) : activeTab === "admin" ? (
+      {activeTab === "admin" ? (
         <AdminPage key={project} onDeleted={loadExcelRecords} project={project} />
       ) : activeTab === "library" ? (
         <CategoryLibraryTab key={project} project={project} />
@@ -391,6 +385,7 @@ export default function App() {
           </p>
           <UploadTask
             key={project}
+            project={project}
             onUploadPdf={handleUploadPdf}
             onUploadExcel={handleUploadExcel}
             onBeginUpload={() => setUploadNotices([])}
@@ -433,11 +428,7 @@ export default function App() {
 
               <div className="right-pane">
                 {project === "tjx" ? (
-                  <TjxInvoiceModal
-                    extracted={extracted}
-                    excelRecord={excelRecord}
-                    poSearch={poSearch}
-                  />
+                  <TjxInvoiceModal extracted={extracted} />
                 ) : (
                   <CorrigoInvoiceModal
                     extracted={extracted}

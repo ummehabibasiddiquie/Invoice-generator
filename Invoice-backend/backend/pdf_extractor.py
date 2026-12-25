@@ -153,17 +153,17 @@ def classify_tjx_bucket(description: str) -> Literal["Labor", "Material", "Trave
     """
     Route a TJX / ServiceChannel line item:
     - Freight or shipping -> Freight
-    - Trip Charge or Travel Charge -> Travel
-    - Maintenance Fee or similar service fee -> Other
+    - Trip Charge -> Travel
+    - Maintenance Fee -> Other
     - Descriptions that contain Labor Hours -> Labor
-    - Everything else, including labor wording without hour -> Material
+    - Everything else -> Material
     """
     text = _normalized_description(description)
     if any(k in text for k in ("freight", "shipping")):
         return "Freight"
-    if "trip charge" in text or "tripcharge" in text or "travel charge" in text:
+    if "trip charge" in text or "tripcharge" in text:
         return "Travel"
-    if any(k in text for k in ("maintenance fee", "service fee", "admin fee")):
+    if "maintenance fee" in text:
         return "Other"
     if "labor hour" in text:
         return "Labor"
@@ -648,7 +648,10 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
         elif upper_lines == ["JOB#", "JOB DATE", "PO", "DESCRIPTION"]:
             result["is_solis_layout"] = True
             job_header_idx = idx
-        elif upper_lines == ["DESCRIPTION", "QTY", "RATE", "TOTAL"]:
+        elif upper_lines in (
+            ["DESCRIPTION", "QTY", "RATE", "TOTAL"],
+            ["DESCRIPTION", "QTY", "RATE", "TAX", "TOTAL"],
+        ):
             items_header_idx = idx
 
     # Bill To & Service Location
@@ -753,12 +756,14 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
     if items_header_idx is not None:
         num_re = re.compile(r"^\d+(?:\.\d+)?$")
         money_re = re.compile(r"^\$?[\d,]+\.\d{2}$")
+        tax_re = re.compile(r"^\$?[\d,]+(?:\.\d+)?%?$")
         stop_prefixes = (
             "-CUSTOMER MESSAGE",
             "CUSTOMER MESSAGE",
             "SUBTOTAL:",
             "TAXES:",
             "TAX:",
+            "TAXES PRODUCTS",
             "INVOICE TOTAL:",
             "FOR ALL YOUR LIGHTING",
             "THANK YOU FOR CHOOSING",
@@ -775,6 +780,21 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
             blk = table_blocks[i]
             lines = blk["lines"]
             # Case A: Single block containing [desc..., qty, rate, total]
+            # TJX invoices add a Tax column: [desc..., qty, rate, tax, total]
+            if (
+                len(lines) >= 5
+                and num_re.match(lines[-4])
+                and money_re.match(lines[-3])
+                and tax_re.match(lines[-2])
+                and money_re.match(lines[-1])
+            ):
+                desc = "\n".join(lines[:-4]).strip()
+                qty = float(lines[-4])
+                rate = _norm_money(lines[-3]) or 0.0
+                amt = _norm_money(lines[-1]) or 0.0
+                result["unified_rows"].append((desc, qty, rate, amt, mk_bbox(blk)))
+                i += 1
+                continue
             if (
                 len(lines) >= 4
                 and num_re.match(lines[-3])
@@ -789,14 +809,32 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
                 i += 1
                 continue
 
-            # Case B: Left wrapped description block + right [qty, rate, total] block at matching y0
+            # Case B: Left wrapped description block + right qty/rate/total block
             if i + 1 < len(table_blocks):
                 nxt = table_blocks[i + 1]
                 n_lines = nxt["lines"]
-                if (
+                same_row = (
                     blk["page"] == nxt["page"]
                     and blk["x0"] < nxt["x0"]
                     and abs(blk["y0"] - nxt["y0"]) <= 15.0
+                )
+                if (
+                    same_row
+                    and len(n_lines) == 4
+                    and num_re.match(n_lines[0])
+                    and money_re.match(n_lines[1])
+                    and tax_re.match(n_lines[2])
+                    and money_re.match(n_lines[3])
+                ):
+                    desc = "\n".join(lines).strip()
+                    qty = float(n_lines[0])
+                    rate = _norm_money(n_lines[1]) or 0.0
+                    amt = _norm_money(n_lines[3]) or 0.0
+                    result["unified_rows"].append((desc, qty, rate, amt, mk_bbox(blk)))
+                    i += 2
+                    continue
+                if (
+                    same_row
                     and len(n_lines) == 3
                     and num_re.match(n_lines[0])
                     and money_re.match(n_lines[1])
@@ -808,6 +846,19 @@ def _parse_solis_blocks(doc: fitz.Document) -> dict:
                     amt = _norm_money(n_lines[2]) or 0.0
                     result["unified_rows"].append((desc, qty, rate, amt, mk_bbox(blk)))
                     i += 2
+                    continue
+
+            if result["unified_rows"] and lines and not any(num_re.match(ln) or money_re.match(ln) or tax_re.match(ln) for ln in lines):
+                prev_desc, prev_qty, prev_rate, prev_amt, prev_bbox = result["unified_rows"][-1]
+                if blk["page"] == prev_bbox.page + 1 and abs(blk["x0"] - prev_bbox.x0) <= 24:
+                    result["unified_rows"][-1] = (
+                        f"{prev_desc} {' '.join(lines)}".strip(),
+                        prev_qty,
+                        prev_rate,
+                        prev_amt,
+                        prev_bbox,
+                    )
+                    i += 1
                     continue
 
             i += 1
