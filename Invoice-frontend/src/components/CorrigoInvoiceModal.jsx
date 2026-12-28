@@ -275,13 +275,18 @@ export default function CorrigoInvoiceModal({
             <div className="completion-grid">
               <div className="completion-left">
                 <label className="corrigo-field-row">
-                  <span>REPAIR CODE</span>
+                  <span>REPAIR CATEGORY</span>
                   <input
                     type="text"
                     value={excelRecord?.repair_category || ""}
                     readOnly
                     aria-readonly="true"
                   />
+                </label>
+
+                <label className="corrigo-field-row">
+                  <span>REPAIR CODE</span>
+                  <input type="text" value="Nothing selected" readOnly aria-readonly="true" />
                 </label>
 
                 <label className="corrigo-field-row">

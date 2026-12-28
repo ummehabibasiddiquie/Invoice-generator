@@ -61,7 +61,9 @@ function splitTravelAndFreight(extracted) {
   (extracted?.misc_entries || []).forEach((item) => {
     const text = String(item.description || "").toLowerCase();
     if (text.includes("freight") || text.includes("shipping") || item.bucket === "Freight") {
-      freight += Number(item.amount || 0);
+      freight += item.rate != null && item.rate !== ""
+        ? amountOf(item.rate, item.quantity ?? 1)
+        : Number(item.amount || 0);
       hasFreight = true;
     } else {
       travel.push({
@@ -99,7 +101,9 @@ function mapExtractedInvoice(extracted) {
     other: (extracted?.services_entries || []).map((item) => ({
       description: item.description || "",
       type: "Discount",
-      amount: item.amount ?? "",
+      amount: item.rate != null && item.rate !== ""
+        ? amountOf(item.rate, item.quantity ?? 1)
+        : (item.amount ?? ""),
     })),
     freight,
     tax: fieldValue(extracted, "tax"),
