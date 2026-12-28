@@ -97,6 +97,8 @@ def bold_product_description(doc: fitz.Document, description: str, bbox: Optiona
     kept: list[str] = []
     prev_y1 = None
     start_x = page_lines[start_idx][1]
+    # NIP items carry the actual product name in the normal text below.
+    keep_full = bool(re.match(r"NIP\b", page_lines[start_idx][4].strip(), re.IGNORECASE))
     for ly0, lx0, ly1, line, plain in page_lines[start_idx:]:
         if lx0 > 280 or abs(lx0 - start_x) > 24:
             continue
@@ -104,7 +106,7 @@ def bold_product_description(doc: fitz.Document, description: str, bbox: Optiona
             continue
         if prev_y1 is not None and ly0 - prev_y1 > 6:
             break
-        bold_text = _line_bold_text(line)
+        bold_text = _clean_description_line(plain) if keep_full else _line_bold_text(line)
         if bold_text:
             kept.append(bold_text)
         prev_y1 = ly1
